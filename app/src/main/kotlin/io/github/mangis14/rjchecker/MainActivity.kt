@@ -87,10 +87,11 @@ class MainActivity : ComponentActivity() {
     ) { /* bez povolenia appka funguje, len nenotifikuje */ }
 
     /**
-     * Vozen a miesto z notifikacie. Drzi sa v state, aby to fungovalo aj ked uz
-     * appka bezi - vtedy pride intent do onNewIntent, nie do onCreate.
+     * Ciel z notifikacie (vozen, miesto, id sledovania). Drzi sa v state, aby to
+     * fungovalo aj ked uz appka bezi - vtedy pride intent do onNewIntent, nie do
+     * onCreate. Pri sledovani triedy je vozen aj miesto 0 a rozhoduje tripId.
      */
-    private var fromNotification by mutableStateOf<Pair<Int, Int>?>(null)
+    private var fromNotification by mutableStateOf<Triple<Int, Int, String?>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,10 +120,12 @@ class MainActivity : ComponentActivity() {
         readNotificationTarget(intent)?.let { fromNotification = it }
     }
 
-    private fun readNotificationTarget(intent: Intent?): Pair<Int, Int>? {
+    private fun readNotificationTarget(intent: Intent?): Triple<Int, Int, String?>? {
         val coach = intent?.getIntExtra(WatchWorker.EXTRA_COACH, -1) ?: -1
         val seat = intent?.getIntExtra(WatchWorker.EXTRA_SEAT, -1) ?: -1
-        return if (coach > 0 && seat > 0) coach to seat else null
+        val tripId = intent?.getStringExtra(WatchWorker.EXTRA_TRIP_ID)
+        // tripId staci sam o sebe - notifikacia o triede ma vozen aj miesto 0
+        return if (tripId != null || (coach > 0 && seat > 0)) Triple(coach, seat, tripId) else null
     }
 }
 
@@ -130,15 +133,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun RjSeatApp(
     vm: SeatViewModel = viewModel(),
-    openFromNotification: Pair<Int, Int>? = null,
+    openFromNotification: Triple<Int, Int, String?>? = null,
     onNotificationHandled: () -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
 
-    // Klepnutie na notifikaciu skoci priamo na analyzu sledovaneho miesta.
+    // Klepnutie na notifikaciu skoci priamo na analyzu sledovaneho miesta,
+    // pri sledovani triedy na jej prehlad.
     LaunchedEffect(openFromNotification) {
-        openFromNotification?.let { (coach, seat) ->
-            vm.openWatchedTrip(coach, seat)
+        openFromNotification?.let { (coach, seat, tripId) ->
+            vm.openWatchedTrip(coach, seat, tripId)
             onNotificationHandled()
         }
     }
@@ -227,7 +231,7 @@ fun RjSeatApp(
                 },
                 title = {
                     Column {
-                        Text(stepTitle(state.step), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(stepTitle(state), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         stepSubtitle(state)?.let {
                             Text(it, fontSize = 12.sp, color = RjInk.copy(alpha = 0.7f))
                         }
@@ -286,17 +290,20 @@ fun RjSeatApp(
     }
 }
 
-private fun stepTitle(step: Step) = when (step) {
+private fun stepTitle(state: UiState) = when (state.step) {
     Step.PICK_TRIP -> "Kam cestuješ?"
     Step.PICK_TRAIN -> "Vyber spoj"
     Step.PICK_SEAT -> "Vyber miesto"
-    Step.RESULT -> "Tvoje miesto"
+    Step.RESULT -> if (state.classResult != null) "Sledovaná trieda" else "Tvoje miesto"
 }
 
 private fun stepSubtitle(state: UiState): String? = when (state.step) {
     Step.PICK_TRIP -> null
     Step.PICK_TRAIN -> "${state.from?.name ?: ""} → ${state.to?.name ?: ""}"
-    Step.PICK_SEAT, Step.RESULT -> state.train?.let { "${it.departure} – ${it.arrival}" }
+    // spoj otvoreny zo sledovania nema nacitany cas prijazdu
+    Step.PICK_SEAT, Step.RESULT -> state.train?.let {
+        if (it.arrival.isBlank()) it.departure else "${it.departure} – ${it.arrival}"
+    }
 }
 
 // ---------------------------------------------------------------- 1. trasa
@@ -371,8 +378,12 @@ private fun PickTrip(state: UiState, vm: SeatViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
+                            // "trieda C1" nikomu nic nepovie - prelozit na "trieda Relax"
+                            val label = trip.seatClass?.let { key ->
+                                "trieda ${classStyle(key, state.seatClassTitles[key]).label}"
+                            } ?: trip.label
                             Text(
-                                trip.label,
+                                label,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = RjInk,
                             )
@@ -820,8 +831,49 @@ private fun LegendDot(color: Color, label: String) {
 
 // ---------------------------------------------------------------- 4. vysledok
 
+/** Ma karta stavu spoja vobec co povedat? */
+private val io.github.mangis14.rjchecker.core.RouteStatus.hasAnything: Boolean
+    get() = delay != null || departurePlatform != null || arrivalPlatform != null || hasNotices
+
+/** Karta s meskanim, nastupistami a vylukami - pouzita pri mieste aj pri triede. */
+@Composable
+private fun StatusCard(status: io.github.mangis14.rjchecker.core.RouteStatus) {
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Stav spoja", style = MaterialTheme.typography.titleMedium)
+            status.delay?.let {
+                Text(
+                    "Meškanie: $it",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = RjWarn,
+                )
+            }
+            status.departurePlatform?.let {
+                Text("Nástupište pri odchode: $it", style = MaterialTheme.typography.bodyMedium)
+            }
+            status.arrivalPlatform?.let {
+                Text("Nástupište v cieli: $it", style = MaterialTheme.typography.bodyMedium)
+            }
+            status.notices.forEach {
+                Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = RjWarn)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ResultScreen(state: UiState, vm: SeatViewModel) {
+    // Sledovanie triedy nema vozen ani miesto - ma vlastny prehlad.
+    val classView = state.classResult
+    if (classView != null) {
+        ClassResultScreen(classView, state, vm)
+        return
+    }
     val analysis = state.analysis
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -829,7 +881,23 @@ private fun ResultScreen(state: UiState, vm: SeatViewModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (analysis == null) {
-            item { Text("Analýza sa nepodarila.", style = MaterialTheme.typography.bodyMedium) }
+            item {
+                Column {
+                    Text(
+                        if (state.busy) "Načítavam…" else "Analýza sa nepodarila.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (!state.busy) {
+                        Text(
+                            "Skontroluj pripojenie a skús to znova – vráť sa späť " +
+                                "a otvor spoj ešte raz.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
         } else {
             item {
                 Card(
@@ -862,52 +930,8 @@ private fun ResultScreen(state: UiState, vm: SeatViewModel) {
 
             // Prevadzkovy stav spoja - meskanie, nastupiste, vyluky. Karta sa
             // ukaze len ked ma co povedat; v den cesty je to najcennejsia cast.
-            val status = state.routeStatus
-            if (status != null && (
-                    status.delay != null || status.departurePlatform != null ||
-                        status.arrivalPlatform != null || status.hasNotices
-                    )
-            ) {
-                item {
-                    Card(
-                        Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Stav spoja", style = MaterialTheme.typography.titleMedium)
-                            status.delay?.let {
-                                Text(
-                                    "Meškanie: $it",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = RjWarn,
-                                )
-                            }
-                            status.departurePlatform?.let {
-                                Text(
-                                    "Nástupište pri odchode: $it",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                            status.arrivalPlatform?.let {
-                                Text(
-                                    "Nástupište v cieli: $it",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                            status.notices.forEach {
-                                Text(
-                                    "⚠ $it",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RjWarn,
-                                )
-                            }
-                        }
-                    }
-                }
+            state.routeStatus?.takeIf { it.hasAnything }?.let { status ->
+                item { StatusCard(status) }
             }
 
             item {
@@ -1044,6 +1068,156 @@ private fun ResultScreen(state: UiState, vm: SeatViewModel) {
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Prehlad sledovanej triedy: volne miesta, cena a stav spoja. Z kazdeho miesta
+ * sa da skocit na analyzu susedov - trieda sama o sebe "susedov" nema.
+ */
+@Composable
+private fun ClassResultScreen(view: ClassWatchView, state: UiState, vm: SeatViewModel) {
+    val trip = view.trip
+    val key = trip.seatClass ?: return
+    val style = classStyle(key, state.seatClassTitles[key])
+    val watched = state.watchedTrips.any { it.id == trip.id }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = RjYellow),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "Trieda ${style.label}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RjInk,
+                    )
+                    Text(
+                        "${trip.fromName} → ${trip.toName} · ${trip.date} ${trip.departure}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RjInk.copy(alpha = 0.8f),
+                    )
+                    view.price?.let { price ->
+                        price.price?.let { p ->
+                            Text(
+                                "od ${priceLabel(p)}" +
+                                    if (price.actionPrice) " · akciová cena" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RjInk,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        state.routeStatus?.takeIf { it.hasAnything }?.let { status ->
+            item { StatusCard(status) }
+        }
+
+        if (view.seats.isEmpty()) {
+            item {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Zatiaľ vypredané", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (watched) {
+                                "Appka triedu stráži na pozadí. Hneď ako sa hocijaké " +
+                                    "miesto uvoľní, príde notifikácia s číslom vozňa a miesta."
+                            } else {
+                                "Momentálne nie je voľné žiadne miesto. Zapni sledovanie " +
+                                    "a appka dá vedieť, keď sa niečo uvoľní."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            item {
+                Column {
+                    Text(
+                        "Voľné miesta (${view.seats.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "Klepni na miesto a uvidíš, kto sedí okolo a odkedy bude pokoj.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            items(view.seats) { s ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = TapTarget)
+                        .clickable { vm.jumpToSeat(s.coach, s.seat) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "vozeň ${s.coach} · miesto ${s.seat}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            if (s.comfortable) "aj vedľa je voľné" else "sused je obsadený",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (s.comfortable) RjSeatFree else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = { vm.toggleClassWatchTrip(trip) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(top = 14.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (watched) RjInk else RjYellow,
+                    contentColor = if (watched) Color.White else RjInk,
+                ),
+            ) {
+                Text(
+                    if (watched) "Prestať sledovať triedu" else "Strážiť túto triedu",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontSize = 16.sp,
+                )
+            }
+            Text(
+                "Na pozadí kontroluje celý vlak a pošle notifikáciu, keď sa v triede " +
+                    "uvoľní miesto, klesne cena alebo pribudne výluka.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
     }
 }

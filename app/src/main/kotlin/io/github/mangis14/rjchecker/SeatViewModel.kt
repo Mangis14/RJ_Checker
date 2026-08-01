@@ -1,8 +1,10 @@
 package io.github.mangis14.rjchecker
 
+import io.github.mangis14.rjchecker.core.ClassPrice
 import io.github.mangis14.rjchecker.core.ComfortSummary
 import io.github.mangis14.rjchecker.core.DayOverview
 import io.github.mangis14.rjchecker.core.Deck
+import io.github.mangis14.rjchecker.core.FreeClassSeat
 import io.github.mangis14.rjchecker.core.FreeSeatsSection
 import io.github.mangis14.rjchecker.core.Journey
 import io.github.mangis14.rjchecker.core.JourneyLoader
@@ -84,6 +86,21 @@ data class UiState(
     val vehicleStandards: Map<String, VehicleStandardInfo> = emptyMap(),
     /** prehlad dni pre datumovy pas: datum -> najnizsia cena a volne miesta */
     val dayOverview: Map<String, DayOverview> = emptyMap(),
+
+    /**
+     * Prehlad sledovanej TRIEDY - co sa zobrazi po klepnuti na sledovanie
+     * triedy. Trieda nema vozen ani miesto, takze analyza miesta nedava zmysel;
+     * namiesto nej sa ukazu volne miesta triedy s moznostou skocit na analyzu
+     * konkretneho.
+     */
+    val classResult: ClassWatchView? = null,
+)
+
+/** Data pre obrazovku sledovanej triedy. */
+data class ClassWatchView(
+    val trip: WatchedTrip,
+    val seats: List<FreeClassSeat>,
+    val price: ClassPrice?,
 )
 
 class SeatViewModel(app: Application) : AndroidViewModel(app) {
@@ -190,7 +207,13 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun back() = _state.update {
         when (it.step) {
-            Step.RESULT -> it.copy(step = Step.PICK_SEAT, analysis = null, recommendations = emptyList())
+            // prehlad triedy sa otvara priamo z prvej obrazovky, tak sa tam aj vracia
+            Step.RESULT ->
+                if (it.classResult != null) {
+                    it.copy(step = Step.PICK_TRIP, classResult = null, analysis = null, recommendations = emptyList())
+                } else {
+                    it.copy(step = Step.PICK_SEAT, analysis = null, recommendations = emptyList())
+                }
             Step.PICK_SEAT -> it.copy(step = Step.PICK_TRAIN, coach = null, seat = null)
             Step.PICK_TRAIN -> it.copy(step = Step.PICK_TRIP, train = null)
             Step.PICK_TRIP -> it
@@ -279,6 +302,7 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                     quickSection = quick.stops.first().section,
                     routeStatus = quick.status,
                     fullScanDone = false,
+                    classResult = null,
                 )
             }
         }.onFailure { fail(it) }
@@ -313,7 +337,7 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
         val train = s.train ?: return@launch
 
         _state.update {
-            it.copy(seat = seat, step = Step.RESULT, busy = true, progress = "citam vozen")
+            it.copy(seat = seat, step = Step.RESULT, busy = true, progress = "citam vozen", classResult = null)
         }
         // stav tlacitka "Sledovat" musi zodpovedat prave zobrazenemu miestu
         _state.update { it.copy(watching = isCurrentWatched()) }
@@ -464,9 +488,15 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
     fun openWatchedTrip(coach: Int, seat: Int, tripId: String? = null) {
         val trips = prefs.trips()
         val trip = trips.firstOrNull { it.id == tripId }
-            ?: trips.firstOrNull { it.coach == coach && it.seat == seat }
+            ?: trips.firstOrNull { !it.isClassWatch && it.coach == coach && it.seat == seat }
             ?: trips.lastOrNull()
             ?: return
+        // Sledovanie triedy nema vozen ani miesto - analyza miesta 0 by skoncila
+        // "Analyza sa nepodarila". Trieda ma vlastny prehlad.
+        if (trip.isClassWatch) {
+            openWatchedClassTrip(trip)
+            return
+        }
         _state.update {
             it.copy(
                 date = trip.date,
@@ -488,6 +518,72 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
         }
         journey = null              // stary spoj by dal nespravnu analyzu
         selectSeat(trip.seat)
+    }
+
+    /**
+     * Prehlad sledovanej triedy: ktore miesta su prave volne, za kolko a ci
+     * spoj nieco hlasi. Z kazdeho miesta sa da skocit na analyzu susedov.
+     */
+    fun openWatchedClassTrip(trip: WatchedTrip) = viewModelScope.launch {
+        val seatClass = trip.seatClass ?: return@launch
+        _state.update {
+            it.copy(
+                busy = true, error = null, progress = "načítavam triedu",
+                date = trip.date,
+                from = StationRef(trip.fromId, trip.fromName.ifBlank { "odkiaľ" }),
+                to = StationRef(trip.toId, trip.toName.ifBlank { "kam" }),
+                train = TrainOption(
+                    routeId = trip.routeId,
+                    departure = trip.departure,
+                    arrival = "",
+                    departureIso = "",
+                    freeSeats = 0,
+                ),
+                coach = null,
+                seat = null,
+                trains = emptyList(),
+            )
+        }
+        journey = null
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val quick = JourneyLoader(client, stationNames).load(
+                    routeId = trip.routeId,
+                    fromStationId = trip.fromId,
+                    toStationId = trip.toId,
+                    date = trip.date,
+                    departure = trip.departure,
+                    pauseMillis = 0,
+                    firstStopOnly = true,
+                )
+                Triple(quick, quick.freeSeatsInClass(seatClass), quick.classPrices[seatClass])
+            }
+        }.onSuccess { (quick, free, price) ->
+            journey = quick
+            _state.update {
+                it.copy(
+                    busy = false, progress = null, step = Step.RESULT,
+                    quickSection = quick.stops.first().section,
+                    routeStatus = quick.status,
+                    classResult = ClassWatchView(trip, free, price),
+                    analysis = null, recommendations = emptyList(),
+                    fullScanDone = false,
+                )
+            }
+        }.onFailure { fail(it) }
+    }
+
+    /** Zapne/vypne sledovanie triedy z jej prehladu (uz ma hotovy WatchedTrip). */
+    fun toggleClassWatchTrip(trip: WatchedTrip) {
+        val app = getApplication<Application>()
+        if (prefs.isWatching(trip.id)) {
+            prefs.removeTrip(trip.id)
+            if (prefs.trips().isEmpty()) WatchWorker.cancel(app)
+        } else {
+            prefs.addTrip(trip)
+            WatchWorker.schedule(app)
+        }
+        _state.update { it.copy(watchedTrips = prefs.trips()) }
     }
 
     fun decksOf(coach: Int): Deck? =

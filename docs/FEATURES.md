@@ -298,6 +298,13 @@ uvedie, ale upozornenie sa kvôli tomu nezadrží. Pri vypredanej triede treba
 vedieť o každom uvoľnenom mieste — filter by práve to prvé zamlčal, lebo vedľa
 neho ešte niekto sedí.
 
+**Klepnutie na sledovanú triedu otvorí jej prehľad** (nie analýzu miesta —
+trieda žiadne miesto nemá): zoznam práve voľných miest s poznámkou, či je
+voľné aj miesto vedľa, cena, stav spoja a tlačidlo sledovania. Z každého
+miesta sa dá skočiť na plnú analýzu susedov. Rovnako sa správa klepnutie na
+notifikáciu o triede. Pri vypredanej triede prehľad vysvetlí, že appka stráži
+a ozve sa, keď sa niečo uvoľní.
+
 **Nerezervovateľná trieda sa nehlási.** Keď API pošle `bookable: false`,
 notifikácia „uvoľnil sa Relax", ktorý sa nedá kúpiť, by bola falošný poplach.
 Snapshot sa v takom kole neuloží, takže miesta sa ohlásia, až sa trieda znovu
