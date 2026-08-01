@@ -1,23 +1,29 @@
 package io.github.mangis14.rjchecker
 
 import io.github.mangis14.rjchecker.core.ComfortSummary
+import io.github.mangis14.rjchecker.core.DayOverview
 import io.github.mangis14.rjchecker.core.Deck
 import io.github.mangis14.rjchecker.core.FreeSeatsSection
 import io.github.mangis14.rjchecker.core.Journey
 import io.github.mangis14.rjchecker.core.JourneyLoader
 import io.github.mangis14.rjchecker.core.JourneyStop
 import io.github.mangis14.rjchecker.core.RjClient
+import io.github.mangis14.rjchecker.core.RouteStatus
 import io.github.mangis14.rjchecker.core.SeatAnalysis
+import io.github.mangis14.rjchecker.core.SeatClassInfo
 import io.github.mangis14.rjchecker.core.SeatPick
 import io.github.mangis14.rjchecker.core.SeatSnapshot
 import io.github.mangis14.rjchecker.core.StationRef
 import io.github.mangis14.rjchecker.core.TrainOption
+import io.github.mangis14.rjchecker.core.VehicleStandardInfo
 import io.github.mangis14.rjchecker.core.WatchedTrip
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,6 +73,17 @@ data class UiState(
     val watchedTrips: List<WatchedTrip> = emptyList(),
     /** true = plna analyza (vsetky zastavky) uz prebehla */
     val fullScanDone: Boolean = false,
+
+    /** meskanie, vyluky a nastupiste vybraneho spoja */
+    val routeStatus: RouteStatus? = null,
+    /** popisy tried z /consts/seatClasses - na dialog "co je Relax" */
+    val classInfo: Map<String, SeatClassInfo> = emptyMap(),
+    /** kluc triedy, ktorej popis je prave otvoreny v dialogu */
+    val classInfoShown: String? = null,
+    /** nazvy a popisy standardov voznov (YELLOW, ASTRA, ...) */
+    val vehicleStandards: Map<String, VehicleStandardInfo> = emptyMap(),
+    /** prehlad dni pre datumovy pas: datum -> najnizsia cena a volne miesta */
+    val dayOverview: Map<String, DayOverview> = emptyMap(),
 )
 
 class SeatViewModel(app: Application) : AndroidViewModel(app) {
@@ -93,8 +110,10 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadStations() = viewModelScope.launch {
         _state.update { it.copy(busy = true) }
         runCatching {
-            withContext(Dispatchers.IO) { client.stations() to client.seatClassTitles() }
-        }.onSuccess { (stations, titles) ->
+            withContext(Dispatchers.IO) {
+                Triple(client.stations(), client.seatClassInfo(), client.vehicleStandards())
+            }
+        }.onSuccess { (stations, classInfo, standards) ->
             stationNames = stations.associate { it.id to it.name }
             val watched = prefs.trips()
             val saved = watched.lastOrNull()
@@ -102,7 +121,9 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     busy = false,
                     stations = stations,
-                    seatClassTitles = titles,
+                    seatClassTitles = classInfo.mapValues { (_, v) -> v.title },
+                    classInfo = classInfo,
+                    vehicleStandards = standards,
                     // Praha hl.n. -> Kosice zst. ako rozumny default
                     from = stations.firstOrNull { s -> s.id == (saved?.fromId ?: 372825000L) }
                         ?: stations.firstOrNull { s -> s.id == 372825000L },
@@ -112,13 +133,55 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                     watchedTrips = watched,
                 )
             }
+            loadDayOverview()
         }.onFailure { fail(it) }
     }
 
     fun setDate(date: String) = _state.update { it.copy(date = date) }
-    fun setFrom(station: StationRef) = _state.update { it.copy(from = station) }
-    fun setTo(station: StationRef) = _state.update { it.copy(to = station) }
-    fun swapStations() = _state.update { it.copy(from = it.to, to = it.from) }
+    fun setFrom(station: StationRef) {
+        _state.update { it.copy(from = station) }
+        loadDayOverview()
+    }
+    fun setTo(station: StationRef) {
+        _state.update { it.copy(to = station) }
+        loadDayOverview()
+    }
+    fun swapStations() {
+        _state.update { it.copy(from = it.to, to = it.from) }
+        loadDayOverview()
+    }
+
+    /** Popis triedy (dialog "co je Relax") - otvara sa klepnutim na tag triedy. */
+    fun showClassInfo(key: String) = _state.update { it.copy(classInfoShown = key) }
+    fun dismissClassInfo() = _state.update { it.copy(classInfoShown = null) }
+
+    private var dayOverviewJob: Job? = null
+
+    /**
+     * Prehlad 28 dni pre datumovy pas - najnizsia cena a volne miesta v den.
+     *
+     * Jeden den = jedno vyhladavanie (male JSON), nacitava sa lenivo na pozadi
+     * a vysledky pribudaju po jednom, takze pas nikoho nezdrzuje. Pri zmene
+     * trasy sa rozbehnuty prechod zrusi a zacne odznova.
+     */
+    private fun loadDayOverview() {
+        dayOverviewJob?.cancel()
+        val s = _state.value
+        val from = s.from ?: return
+        val to = s.to ?: return
+        _state.update { it.copy(dayOverview = emptyMap()) }
+        dayOverviewJob = viewModelScope.launch {
+            val today = LocalDate.now()
+            for (offset in 0..27) {
+                val date = today.plusDays(offset.toLong()).toString()
+                val overview = withContext(Dispatchers.IO) {
+                    runCatching { DayOverview.of(client.directTrains(from.id, to.id, date)) }.getOrNull()
+                } ?: continue
+                _state.update { it.copy(dayOverview = it.dayOverview + (date to overview)) }
+                delay(150)      // slusnost voci API - nie 28 volani v jednej salve
+            }
+        }
+    }
 
     /** Presun na odporucene miesto - z vysledku sa da rovno skocit na iny navrh. */
     fun jumpToSeat(coach: Int, seat: Int) {
@@ -214,6 +277,7 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     busy = false, progress = null, step = Step.PICK_SEAT,
                     quickSection = quick.stops.first().section,
+                    routeStatus = quick.status,
                     fullScanDone = false,
                 )
             }
@@ -286,6 +350,7 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     busy = false, progress = null, analysis = analysis,
                     recommendations = picks, fullScanDone = true,
+                    routeStatus = full.status,
                 )
             }
             analysis?.let { prefs.saveSnapshotIfWatched(it, full, coach, currentTrip()) }
@@ -328,6 +393,7 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
                     ?.section?.vehicle(coach)?.decks?.firstOrNull()
                     ?.freeSeats?.toSet() ?: emptySet(),
                 emptyBays = journey.emptyBaysInCoach(coach),
+                notices = journey.status?.notices?.toSet() ?: emptySet(),
             ),
         )
     }

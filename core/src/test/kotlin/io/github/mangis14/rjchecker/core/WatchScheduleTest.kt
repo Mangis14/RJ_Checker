@@ -68,6 +68,49 @@ class WatchScheduleTest {
     }
 
     @Test
+    fun `v noci sa vzdialeny spoj nekontroluje`() {
+        val departure = 100L * hour
+        val now = departure - 48 * hour
+        // tick 0 by cez den znamenal CHECK - tiche hodiny ho preskocia
+        for (h in listOf(22, 23, 0, 3, 6)) {
+            assertEquals(
+                WatchDecision.SKIP,
+                WatchSchedule.decide(now, departure, tick = 0, localHour = h),
+                "o $h h ma byt ticho",
+            )
+        }
+        // rano o 7 sa normalny rytmus obnovi
+        assertEquals(
+            WatchDecision.CHECK,
+            WatchSchedule.decide(now, departure, tick = 0, localHour = 7),
+        )
+    }
+
+    @Test
+    fun `tiche hodiny neplatia den pred odjazdom ani pocas cesty`() {
+        val departure = 100L * hour
+        // nocny vlak: 2 h po odjazde o 23:45 - informacia je najcennejsia prave teraz
+        assertEquals(
+            WatchDecision.CHECK,
+            WatchSchedule.decide(departure + 2 * hour, departure, tick = 1, localHour = 23),
+        )
+        // 12 h pred odjazdom v noci - storna na poslednu chvilu treba chytit
+        assertEquals(
+            WatchDecision.CHECK,
+            WatchSchedule.decide(departure - 12 * hour, departure, tick = 1, localHour = 2),
+        )
+    }
+
+    @Test
+    fun `bez lokalnej hodiny sa tiche hodiny nepouziju`() {
+        val departure = 100L * hour
+        assertEquals(
+            WatchDecision.CHECK,
+            WatchSchedule.decide(departure - 48 * hour, departure, tick = 0, localHour = null),
+        )
+    }
+
+    @Test
     fun `sledovanie prezije aj nocny spoj s prijazdom na druhy den`() {
         val departure = 100L * hour
         // 5 hodin po odjazde je nocny vlak stale na trati

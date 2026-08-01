@@ -36,12 +36,23 @@ object WatchSchedule {
     /** Kolko prebudeni sa preskoci, kym je odjazd daleko. */
     const val FAR_EVERY_NTH = 4
 
+    /** Tiche hodiny: od tejto hodiny vecer... */
+    const val QUIET_FROM_HOUR = 22
+
+    /** ...do tejto hodiny rano sa vzdialene spoje nekontroluju. */
+    const val QUIET_TO_HOUR = 7
+
     /**
      * @param nowMinutes teraz, v minutach od epochy
      * @param departureMinutes odjazd, v minutach od epochy; null = nezname
      * @param tick poradove cislo prebudenia, drzi si ho volajuci
+     * @param localHour lokalna hodina (0-23) pre tiche hodiny; null = nepouzivat.
+     *   V noci sa vzdialeny spoj nekontroluje vobec - ziadna siet, ziadna
+     *   notifikacia o tretej rano. Zmena sa ohlasi az rannou kontrolou. Den pred
+     *   odjazdom a pocas cesty tiche hodiny NEPLATIA - vtedy je informacia
+     *   najcennejsia (nocne vlaky, storna na poslednu chvilu).
      */
-    fun decide(nowMinutes: Long, departureMinutes: Long?, tick: Int): WatchDecision {
+    fun decide(nowMinutes: Long, departureMinutes: Long?, tick: Int, localHour: Int? = null): WatchDecision {
         // Neznamy cas odjazdu radsej kontrolovat, ako tichu prestat - pouzivatel
         // ceka notifikacie a mlcanie by vypadalo ako "nic sa nedeje".
         if (departureMinutes == null) return WatchDecision.CHECK
@@ -53,6 +64,9 @@ object WatchSchedule {
 
         val untilDeparture = -sinceDeparture
         if (untilDeparture > NEAR_DEPARTURE_MINUTES) {
+            if (localHour != null && (localHour >= QUIET_FROM_HOUR || localHour < QUIET_TO_HOUR)) {
+                return WatchDecision.SKIP
+            }
             return if (tick % FAR_EVERY_NTH == 0) WatchDecision.CHECK else WatchDecision.SKIP
         }
         return WatchDecision.CHECK

@@ -17,11 +17,12 @@ hľadania.
 5. [Výber vlastného miesta](#5-výber-vlastného-miesta)
 6. [Analýza susedstva](#6-analýza-susedstva)
 7. [Odporúčanie pokojnejšieho miesta](#7-odporúčanie-pokojnejšieho-miesta)
-8. [Sledovanie miesta na pozadí](#8-sledovanie-miesta-na-pozadí)
-9. [Sledovanie celej triedy](#9-sledovanie-celej-triedy)
-10. [Notifikácie](#10-notifikácie)
-11. [Hospodárenie s dátami a batériou](#11-hospodárenie-s-dátami-a-batériou)
-12. [Známe hranice](#12-známe-hranice)
+8. [Stav spoja: meškanie, výluky a nástupištia](#8-stav-spoja-meškanie-výluky-a-nástupištia)
+9. [Sledovanie miesta na pozadí](#9-sledovanie-miesta-na-pozadí)
+10. [Sledovanie celej triedy a ceny](#10-sledovanie-celej-triedy-a-ceny)
+11. [Notifikácie](#11-notifikácie)
+12. [Hospodárenie s dátami a batériou](#12-hospodárenie-s-dátami-a-batériou)
+13. [Známe hranice](#13-známe-hranice)
 
 ---
 
@@ -60,12 +61,21 @@ Zadáš odkiaľ, kam a dátum; appka nájde **priame vlakové spoje** v ten deň
 - Stanice sa načítajú z API a filtrujú sa na vlakové v ČR a SR.
 - Default je Praha hl.n. → Košice žst., dá sa prepnúť aj otočiť smer.
 - Dátum sa vyberá z vodorovného zoznamu 28 dní dopredu.
+- Pri každom spoji je **cena od** (`priceFrom` z vyhľadávania) a badge
+  „akcia", keď platí akciová cena.
+
+**Prehľad dní.** Pod každým dňom v dátumovom páse je najnižšia cena toho dňa
+(prípadne `–`, keď priamy vlak nejde). Otázka „ktorý deň sa mi oplatí
+cestovať" sa tak dá zodpovedať bez klikania. Načítava sa lenivo na pozadí —
+jeden deň je jedno malé vyhľadávanie a výsledky pribúdajú po jednom, takže
+obrazovku nič nezdržuje. Pri zmene trasy sa prehľad načíta odznova.
 
 **Prestupové spoje appka nepodporuje** — berie len `transfersCount == 0`.
 Topológia miest naprieč viacerými úsekmi by bola samostatná práca a na trase,
 pre ktorú appka vznikla, prestup netreba.
 
-Kód: `RjClient.directTrains`, `RjClient.stations`
+Kód: `RjClient.directTrains`, `RjClient.stations`, `DayOverview`,
+`SeatViewModel.loadDayOverview`
 
 ---
 
@@ -90,12 +100,21 @@ Kód: `Journey.comfortSummary`, `SeatViewModel.loadComfort`
 
 ## 4. Triedy a typy sedadiel
 
-Ku každej triede sa zobrazí počet voľných miest a ich rozpad na typy:
+Ku každej triede sa zobrazí počet voľných miest, cena a rozpad na typy:
 
 ```
-[Relax]      12 voľných  (4× samostatné, 8× dvojica)
+[Relax]      12 voľných · od 19,90 €  (4× samostatné, 8× dvojica)
 [Low cost]   Vypredané                          [Strážiť]
 ```
+
+**Ceny idú z detailu spoja** (`priceClasses`), ktorý sa aj tak sťahuje kvôli
+`sectionId` — žiadne volanie navyše. Pri akciovej cene je pri triede badge
+„akcia". Pole `bookable` sa nezobrazuje, ale rozhoduje o notifikáciách (viď
+kapitolu 10).
+
+**Klepnutie na tag triedy otvorí jej popis** z `/consts/seatClasses` — čo
+trieda obsahuje, ako vyzerá vozeň. Konštanty sa nemenia, načítajú sa raz pri
+štarte.
 
 ### Triedy
 
@@ -118,7 +137,7 @@ nesprávny tag.
 zmysel strážiť; triedu, kde je voľno, si človek jednoducho kúpi.
 
 Kód: [`ClassStyle.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/ClassStyle.kt),
-`Journey.availabilityByClass`
+`Journey.availabilityByClass`, `RouteDetailParser.prices`, `RjClient.seatClassInfo`
 
 ### Typy sedadiel
 
@@ -140,6 +159,10 @@ Kód: `CoachLayout.seatKind`
 ## 5. Výber vlastného miesta
 
 Vyberieš vozeň a v mriežke svoje miesto. Zelené = voľné, sivé = obsadené.
+
+Karta vozňa okrem tried ukazuje aj **štandard vozňa** (názov z
+`/consts/vehicleStandards` podľa kľúča, ktorý posiela obsadenosť) a **🍴
+občerstvenie**, keď vozeň podporuje donášku na miesto (`cateringEnabled`).
 
 **Obsadené miesto sa dá vybrať tiež.** Ak už máš lístok, tvoje vlastné miesto je
 z pohľadu API obsadené — sedíš na ňom ty. Bez toho by sa hlavný scenár „sleduj
@@ -223,7 +246,27 @@ Kód: `Journey.recommend`
 
 ---
 
-## 8. Sledovanie miesta na pozadí
+## 8. Stav spoja: meškanie, výluky a nástupištia
+
+Detail spoja (`/routes/{id}/simple`) nesie okrem cien aj prevádzkový stav.
+Appka ho ukazuje na dvoch miestach:
+
+- **V zozname spojov** — riadok `⚠ mešká 15 min · výluka / mimoriadnosť na
+  trase`, keď sa niečo deje. Ide z toho istého volania ako zhrnutie pohodlia.
+- **Pri analýze miesta** — karta „Stav spoja" s meškaním, nástupišťom pri
+  odchode aj v cieli a plnými textami výluk. Zobrazí sa len keď má čo povedať;
+  v deň cesty je to najcennejšia časť obrazovky.
+
+Meškanie je textové pole priamo z API (`delay`), appka ho neinterpretuje.
+Nástupištia (`departurePlatform`, `arrivalPlatform`) API vypĺňa typicky až
+blízko odjazdu.
+
+Kód: [`RouteDetailParser.kt`](../core/src/main/kotlin/io/github/mangis14/rjchecker/core/RouteDetailParser.kt),
+`Journey.status`
+
+---
+
+## 9. Sledovanie miesta na pozadí
 
 Sleduje konkrétne miesto a hlási zmeny na susedných miestach.
 
@@ -241,7 +284,7 @@ Kód: [`WatchWorker.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/Wat
 
 ---
 
-## 9. Sledovanie celej triedy
+## 10. Sledovanie celej triedy a ceny
 
 Namiesto konkrétneho miesta sa dá strážiť **celá trieda v spoji** — „daj vedieť,
 keď sa uvoľní hocijaký Relax". Zapína sa tlačidlom pri triede v zozname spojov,
@@ -255,11 +298,26 @@ uvedie, ale upozornenie sa kvôli tomu nezadrží. Pri vypredanej triede treba
 vedieť o každom uvoľnenom mieste — filter by práve to prvé zamlčal, lebo vedľa
 neho ešte niekto sedí.
 
-Kód: `Journey.freeSeatsInClass`, `WatchWorker.checkClass`
+**Nerezervovateľná trieda sa nehlási.** Keď API pošle `bookable: false`,
+notifikácia „uvoľnil sa Relax", ktorý sa nedá kúpiť, by bola falošný poplach.
+Snapshot sa v takom kole neuloží, takže miesta sa ohlásia, až sa trieda znovu
+otvorí.
+
+**Sledovanie ceny je súčasť sledovania triedy** — snapshot drží aj poslednú
+cenu, takže tá istá kontrola zadarmo stráži dve ďalšie udalosti:
+
+- **cena klesla** — „Relax zlacnel: z 24,90 € na 19,90 €"
+- **objavila sa akciová cena** (`actionPrice`)
+
+Obe sa hlásia len pri triede, kde je voľno (cena vypredanej triedy nikoho
+nezaujíma), a platí pravidlo prvého kola: prvá zistená cena nie je pokles.
+
+Kód: `Journey.freeSeatsInClass`, `Journey.classPrices`, `WatchWorker.checkClass`,
+`SeatWatcher.priceDropped`
 
 ---
 
-## 10. Notifikácie
+## 11. Notifikácie
 
 Chodia **len pri skutočnej zmene** voči poslednému uloženému stavu. Prvé kolo
 nehlási nič — inak by appka pri každom spustení vypálila notifikáciu o zmene,
@@ -271,17 +329,27 @@ Poradie dôležitosti:
 2. **Zmena na susedných miestach** — to, na čo sa človek pýta
 3. **Ostatné miesta vo vozni**
 
+Okrem miest chodí aj:
+
+- **Nová výluka / mimoriadnosť na trase** — hlási sa len text, ktorý v minulom
+  kole nebol; existujúce výluky sa pri zapnutí sledovania nehlásia.
+- **Pokles ceny / akciová cena** pri sledovanej triede (viď kapitolu 10).
+- **Meškanie ako kontext** — keď vlak mešká, notifikácia o miestach to uvedie
+  v texte. Samotná zmena meškania notifikáciu nespúšťa: mení sa pri každej
+  kontrole a 4× za hodinu by to bol spam.
+
 Každá notifikácia uvádza **čísla miest**, nie len počet — „uvoľnilo sa miesto vo
 vozni 7" nepovie, kam si sadnúť. Dlhý zoznam sa skráti na `12, 31, 45 +3 ďalších`.
 
 Klepnutie otvorí appku priamo na analýze daného miesta, a to aj keď už beží.
-Každý sledovaný spoj má vlastné ID notifikácie, takže si navzájom neprepisujú.
+Každý sledovaný spoj má vlastné ID notifikácie a rôzne druhy správ (miesta,
+cena, výluka) majú vlastné ID tiež, takže si navzájom neprepisujú.
 
 Kód: `SeatWatcher`, `WatchWorker.notify`
 
 ---
 
-## 11. Hospodárenie s dátami a batériou
+## 12. Hospodárenie s dátami a batériou
 
 Kontrola beží cez WorkManager, prebudenie každých 15 minút (systémové minimum;
 v Doze to Android naťahuje). Appka medzitým **nebeží** — systém ju prebudí,
@@ -292,8 +360,15 @@ Nie každé prebudenie znamená sieť:
 | situácia | čo sa stane |
 |---|---|
 | viac ako deň pred odchodom | kontrola len každé 4. prebudenie (~1×/h) |
+| viac ako deň pred odchodom, 22:00–07:00 | tiché hodiny — žiadna kontrola |
 | menej ako deň pred odchodom a počas cesty | každé prebudenie (4×/h) |
 | 10 h po odchode | sledovanie sa zruší |
+
+**Tiché hodiny** riešia nočné notifikácie na strane plánovača: vzdialený spoj
+sa v noci vôbec nekontroluje, takže žiadna sieť ani notifikácia o tretej ráno —
+zmena sa ohlási rannou kontrolou. Deň pred odjazdom a počas cesty tiché hodiny
+**neplatia**: nočné vlaky a storná na poslednú chvíľu sú presne to, čo človek
+chce vedieť hneď.
 
 Jedna kontrola stiahne **~135 kB** (`freeSeats` 130 kB + `routeDetail` 5 kB).
 
@@ -316,7 +391,7 @@ Kód: `WatchSchedule`, [`FileLayoutStore.kt`](../app/src/main/kotlin/io/github/m
 
 ---
 
-## 12. Známe hranice
+## 13. Známe hranice
 
 Veci, ktoré appka **nevie** alebo vie nespoľahlivo. Sú tu zámerne, aby sa
 nevydávali za funkčné.
@@ -339,7 +414,8 @@ Podporované sú len priame vlaky.
 Nie je a nebude — ich login je chránený podpisom tela požiadavky (HMAC SHA3-512
 s kľúčom z ich bundle) a reCAPTCHA. Obísť to znamená prelomiť opatrenia proti
 cudzím klientom. Sankcionovaná cesta je požiadať o affiliate prístup na
-`developers@studentagency.cz`.
+`partners@regiojet.cz` (kontakt z oficiálnej stránky affiliate API; integrácia
+podľa nej trvá 3–4 týždne a beží cez QA prostredie a spoločný Slack).
 
 ### Pretrasované spoje
 
@@ -349,9 +425,17 @@ označené `~`. Zastávky, z ktorých sa nedá nastúpiť, sa **nezahadzujú** �
 zastavuje a obsadenosť pre ne platí, takže práve tam je vidno, kde niekto
 vystupuje.
 
-### Tiché hodiny
+### Tiché hodiny počas dňa cesty
 
-Nie sú. Notifikácie chodia aj v noci.
+Deň pred odjazdom a počas cesty notifikácie chodia aj v noci — zámerne (viď
+kapitolu 12). Vypnúť sa to nedá.
+
+### Meškanie sa nehlási samostatne
+
+Zmena meškania notifikáciu nespúšťa, meškanie je len kontext v iných správach
+a v karte „Stav spoja". Hlásiť každú zmenu by pri kontrole 4×/h bol spam;
+prahová logika („hlás od 15 minút") by zas vyžadovala parsovať textové pole,
+ktorého formát API negarantuje.
 
 ### Varovanie Play Protect
 

@@ -66,6 +66,10 @@ class TripPrefs(context: Context) {
                 snapshot.coachFreeSeats.sorted().joinToString(","),
                 snapshot.emptyBays.joinToString(";"),
                 snapshot.classFreeSeats.joinToString(";"),
+                snapshot.classPrice?.toString().orEmpty(),
+                if (snapshot.actionPrice) "1" else "0",
+                // texty vyluk su volny text - oddelovace sa escapuju
+                snapshot.notices.joinToString(";") { escNotice(it) },
             ).joinToString("|"),
         ).apply()
     }
@@ -86,8 +90,19 @@ class TripPrefs(context: Context) {
             emptyBays = parts[3].split(";").filter { it.isNotBlank() }.toSet(),
             classFreeSeats = parts.getOrNull(4)
                 ?.split(";")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+            classPrice = parts.getOrNull(5)?.toDoubleOrNull(),
+            actionPrice = parts.getOrNull(6) == "1",
+            notices = parts.getOrNull(7)
+                ?.split(";")?.filter { it.isNotBlank() }?.map { unescNotice(it) }?.toSet()
+                ?: emptySet(),
         )
     }
+
+    private fun escNotice(text: String) = text
+        .replace("%", "%25").replace("|", "%7C").replace(";", "%3B")
+
+    private fun unescNotice(text: String) = text
+        .replace("%3B", ";").replace("%7C", "|").replace("%25", "%")
 
     /** Poradove cislo prebudenia - podla neho sa preskakuju kontroly. */
     fun nextTick(): Int {

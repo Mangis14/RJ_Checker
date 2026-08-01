@@ -147,6 +147,38 @@ fun RjSeatApp(
     // sa nechava povodne chovanie, teda odchod z appky.
     BackHandler(enabled = state.step != Step.PICK_TRIP) { vm.back() }
 
+    // Dialog "co je tato trieda" - popis z /consts/seatClasses po klepnuti na tag.
+    state.classInfoShown?.let { key ->
+        val info = state.classInfo[key]
+        val style = classStyle(key, info?.title)
+        AlertDialog(
+            onDismissRequest = { vm.dismissClassInfo() },
+            title = { Text(info?.title ?: style.label) },
+            text = {
+                Column {
+                    info?.shortDescription?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text(
+                        info?.description ?: "Popis triedy sa nepodarilo načítať.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.dismissClassInfo() },
+                    modifier = Modifier.heightIn(min = TapTarget),
+                ) { Text("Zavrieť") }
+            },
+        )
+    }
+
     state.pendingOccupiedSeat?.let { seat ->
         AlertDialog(
             onDismissRequest = { vm.dismissOccupiedSeat() },
@@ -386,6 +418,7 @@ private fun PickTrip(state: UiState, vm: SeatViewModel) {
                     DateChip(
                         date = date,
                         selected = state.date == date.toString(),
+                        overview = state.dayOverview[date.toString()],
                         onClick = { vm.setDate(date.toString()) },
                     )
                 }
@@ -408,16 +441,21 @@ private fun PickTrip(state: UiState, vm: SeatViewModel) {
 }
 
 @Composable
-private fun DateChip(date: LocalDate, selected: Boolean, onClick: () -> Unit) {
+private fun DateChip(
+    date: LocalDate,
+    selected: Boolean,
+    overview: io.github.mangis14.rjchecker.core.DayOverview?,
+    onClick: () -> Unit,
+) {
     val bg = if (selected) RjYellow else MaterialTheme.colorScheme.surface
     val fg = if (selected) RjInk else MaterialTheme.colorScheme.onSurface
     Column(
         Modifier
-            .width(62.dp)
-            .heightIn(min = 64.dp)
+            .width(66.dp)
+            .heightIn(min = 72.dp)
             .background(bg, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -431,6 +469,21 @@ private fun DateChip(date: LocalDate, selected: Boolean, onClick: () -> Unit) {
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             color = fg,
         )
+        // najnizsia cena dna - "ktory den sa oplati" vidno bez klikania
+        val hint = when {
+            overview == null -> ""                      // este sa nenacitalo
+            overview.trains == 0 -> "–"                  // ziadny priamy vlak
+            overview.priceFrom != null -> priceCompact(overview.priceFrom!!)
+            else -> "${overview.freeSeats} voľn."
+        }
+        if (hint.isNotEmpty()) {
+            Text(
+                hint,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg.copy(alpha = 0.85f),
+            )
+        }
     }
 }
 
@@ -459,11 +512,26 @@ private fun PickTrain(state: UiState, vm: SeatViewModel) {
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            "${train.freeSeats} voľných",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${train.freeSeats} voľných",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            train.priceFrom?.let { price ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (train.actionPrice) {
+                                        Badge("akcia", RjYellow)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        "od ${priceLabel(price)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
@@ -499,6 +567,22 @@ private fun ComfortRow(
         return
     }
     Column {
+        // Meskanie a vyluky - prevadzkovy stav vidno uz pri vybere spoja.
+        comfort.status?.let { st ->
+            val bits = buildList {
+                st.delay?.let { add("mešká $it") }
+                if (st.hasNotices) add("výluka / mimoriadnosť na trase")
+            }
+            if (bits.isNotEmpty()) {
+                Text(
+                    "⚠ " + bits.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = RjWarn,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (comfort.emptyCompartments > 0) {
                 Badge("${comfort.emptyCompartments}× prázdne kupé", RjSeatFree)
@@ -526,15 +610,24 @@ private fun ComfortRow(
                     Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ClassTag(style)
+                    // klepnutie na tag otvori popis triedy ("co je Relax")
+                    ClassTag(style, onClick = { vm.showClassInfo(row.seatClass) })
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            if (row.soldOut) "Vypredané" else "${row.freeSeats} voľných",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = if (row.soldOut) RjSeatMine else MaterialTheme.colorScheme.onSurface,
-                        )
+                        val price = row.price?.price?.takeIf { !row.soldOut }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (if (row.soldOut) "Vypredané" else "${row.freeSeats} voľných") +
+                                    (price?.let { " · od ${priceLabel(it)}" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (row.soldOut) RjSeatMine else MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (row.price?.actionPrice == true && !row.soldOut) {
+                                Spacer(Modifier.width(6.dp))
+                                Badge("akcia", RjYellow)
+                            }
+                        }
                         if (kinds.isNotEmpty()) {
                             Text(
                                 kinds,
@@ -628,11 +721,21 @@ private fun PickSeat(state: UiState, vm: SeatViewModel) {
                         Column(Modifier.weight(1f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 vehicle.seatClasses.forEach { key ->
-                                    ClassTag(classStyle(key, state.seatClassTitles[key]))
+                                    ClassTag(
+                                        classStyle(key, state.seatClassTitles[key]),
+                                        onClick = { vm.showClassInfo(key) },
+                                    )
                                 }
                             }
+                            // typ vozna + standard z /consts/vehicleStandards + obcerstvenie
+                            val standardName = vehicle.standard
+                                ?.let { state.vehicleStandards[it]?.name }
                             Text(
-                                deck.name,
+                                listOfNotNull(
+                                    deck.name.takeIf { it.isNotBlank() },
+                                    standardName,
+                                    "🍴 občerstvenie".takeIf { vehicle.cateringEnabled },
+                                ).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -754,6 +857,56 @@ private fun ResultScreen(state: UiState, vm: SeatViewModel) {
                         color = RjWarn,
                         modifier = Modifier.padding(top = 8.dp),
                     )
+                }
+            }
+
+            // Prevadzkovy stav spoja - meskanie, nastupiste, vyluky. Karta sa
+            // ukaze len ked ma co povedat; v den cesty je to najcennejsia cast.
+            val status = state.routeStatus
+            if (status != null && (
+                    status.delay != null || status.departurePlatform != null ||
+                        status.arrivalPlatform != null || status.hasNotices
+                    )
+            ) {
+                item {
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Stav spoja", style = MaterialTheme.typography.titleMedium)
+                            status.delay?.let {
+                                Text(
+                                    "Meškanie: $it",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = RjWarn,
+                                )
+                            }
+                            status.departurePlatform?.let {
+                                Text(
+                                    "Nástupište pri odchode: $it",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            status.arrivalPlatform?.let {
+                                Text(
+                                    "Nástupište v cieli: $it",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            status.notices.forEach {
+                                Text(
+                                    "⚠ $it",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RjWarn,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -910,9 +1063,12 @@ private fun seatKindLabel(kind: SeatKind, confidence: Confidence): String {
     }
 }
 
-/** Farebny tag triedy - vyrazny a citatelny na prvy pohlad. */
+/**
+ * Farebny tag triedy - vyrazny a citatelny na prvy pohlad. S [onClick] sa da
+ * klepnutim otvorit popis triedy.
+ */
 @Composable
-private fun ClassTag(style: ClassStyle) {
+private fun ClassTag(style: ClassStyle, onClick: (() -> Unit)? = null) {
     Text(
         style.label,
         style = MaterialTheme.typography.bodySmall,
@@ -920,6 +1076,7 @@ private fun ClassTag(style: ClassStyle) {
         color = style.foreground,
         modifier = Modifier
             .background(style.background, RoundedCornerShape(6.dp))
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
             .padding(horizontal = 8.dp, vertical = 4.dp),
     )
 }

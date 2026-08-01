@@ -59,6 +59,8 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     nowMinutes = now,
                     departureMinutes = trip.departureEpochMinutes(),
                     tick = tick,
+                    // tiche hodiny: vzdialene spoje sa v noci nekontroluju
+                    localHour = java.time.LocalTime.now().hour,
                 )
             ) {
                 // spoj uz odisiel - prestat ho sledovat, ale ostatne nechat bezat
@@ -124,13 +126,22 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return false
         }
 
+        val price = journey.classPrices[seatClass]
         val current = SeatSnapshot(
             seats = emptyMap(),
             freeInCoach = free.size,
             classFreeSeats = free.map { "${it.coach}-${it.seat}" }.toSet(),
+            classPrice = price?.price,
+            actionPrice = price?.actionPrice == true,
+            notices = journey.status?.notices?.toSet() ?: emptySet(),
         )
         val previous = prefs.loadSnapshot(trip.id)
         val freed = SeatWatcher.classSeatsFreed(previous, current)
+
+        // Trieda, ktora sa neda rezervovat: "uvolnil sa Relax", ktory sa neda
+        // kupit, je falosny poplach. Snapshot sa neulozi, aby sa tie miesta
+        // ohlasili, az sa trieda znovu otvori.
+        if (freed.isNotEmpty() && price?.bookable == false) return true
 
         if (freed.isNotEmpty()) {
             // Pohodlie sa oznacuje, nefiltruje: pri vypredanej triede clovek
@@ -138,6 +149,7 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             val comfy = free.filter { it.comfortable }
                 .map { "${it.coach}-${it.seat}" }.toSet()
             val wasSoldOut = previous != null && previous.classFreeSeats.isEmpty()
+            val priceNote = price?.price?.let { " Cena od ${formatPrice(it)}." }.orEmpty()
             notify(
                 trip = trip,
                 title = if (wasSoldOut) {
@@ -146,9 +158,30 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     "Uvoľnil sa ${classLabel(seatClass)}"
                 },
                 text = SeatWatcher.describeClassSeats(freed, comfortable = comfy) +
-                    " (v triede spolu ${free.size} voľných). Klepni pre analýzu.",
+                    " (v triede spolu ${free.size} voľných).$priceNote Klepni pre analýzu.",
             )
+        } else if (free.isNotEmpty()) {
+            // cena ma zmysel len pri triede, ktora sa da kupit
+            val drop = SeatWatcher.priceDropped(previous, current)
+            when {
+                drop != null -> notify(
+                    trip = trip,
+                    title = "${classLabel(seatClass)} zlacnel",
+                    text = "Cena klesla z ${formatPrice(drop.from)} na ${formatPrice(drop.to)} " +
+                        "(${free.size} voľných).",
+                    idSuffix = "price",
+                )
+                SeatWatcher.actionPriceAppeared(previous, current) -> notify(
+                    trip = trip,
+                    title = "Akciová cena na ${classLabel(seatClass)}",
+                    text = "Platí akciová cena" +
+                        (price?.price?.let { " od ${formatPrice(it)}" } ?: "") +
+                        " (${free.size} voľných).",
+                    idSuffix = "price",
+                )
+            }
         }
+        notifyNewNotices(trip, previous, current)
         prefs.saveSnapshot(trip.id, current)
         return true
     }
@@ -166,12 +199,19 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         } ?: return true
 
         val (analysis, coachFree, emptyBays) = loaded
-        val current = SeatSnapshot.of(analysis, coachFree, emptyBays)
+        val current = SeatSnapshot.of(
+            analysis, coachFree, emptyBays,
+            notices = journey.status?.notices?.toSet() ?: emptySet(),
+        )
         val previous = prefs.loadSnapshot(trip.id)
 
         val alerts = SeatWatcher.diff(previous, current)
         val baysFreed = SeatWatcher.baysBecameEmpty(previous, current)
         val freedInCoach = SeatWatcher.coachFreed(previous, current)
+
+        // Meskanie ako kontext v texte - samo o sebe notifikaciu nespusta
+        // (meni sa pri kazdej kontrole a 4x za hodinu by to bol spam).
+        val delayNote = journey.status?.delay?.let { " Vlak aktuálne mešká $it." }.orEmpty()
 
         // Poradie dolezitosti: cely prazdny oddiel je najsilnejsi signal (da sa
         // presunut a cestovat sam), potom zmena vedla teba, az potom zvysok vozna.
@@ -180,7 +220,7 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 trip = trip,
                 title = "Uvoľnil sa celý oddiel",
                 text = "Vozeň ${trip.coach}: miesta ${baysFreed.first().replace(",", ", ")} " +
-                    "sú voľné všetky. Klepni pre analýzu.",
+                    "sú voľné všetky.$delayNote Klepni pre analýzu.",
             )
 
             alerts.isNotEmpty() -> {
@@ -194,7 +234,7 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     trip = trip,
                     title = "Vedľa teba sa niečo zmenilo",
                     text = "Vozeň ${trip.coach}, tvoje miesto ${trip.seat}: " +
-                        parts.joinToString("; ") + ". Klepni pre analýzu.",
+                        parts.joinToString("; ") + ".$delayNote Klepni pre analýzu.",
                 )
             }
 
@@ -202,20 +242,40 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 trip = trip,
                 title = "Vo vozni ${trip.coach} sa uvoľnilo miesto",
                 text = "Voľné je teraz miesto ${SeatWatcher.describeSeats(freedInCoach)} " +
-                    "(vo vozni spolu ${current.freeInCoach}). Klepni pre analýzu.",
+                    "(vo vozni spolu ${current.freeInCoach}).$delayNote Klepni pre analýzu.",
             )
         }
 
+        notifyNewNotices(trip, previous, current)
         prefs.saveSnapshot(trip.id, current)
         return true
     }
+
+    /**
+     * Nova vyluka alebo mimoriadnost na trase. Ma vlastne notifikacne ID, aby
+     * neprepisala upozornenie o miestach - su to dve rozne spravy.
+     */
+    private fun notifyNewNotices(trip: WatchedTrip, previous: SeatSnapshot?, current: SeatSnapshot) {
+        val fresh = SeatWatcher.newNotices(previous, current)
+        if (fresh.isEmpty()) return
+        notify(
+            trip = trip,
+            title = "Mimoriadnosť na trase",
+            text = fresh.joinToString(" "),
+            idSuffix = "notice",
+        )
+    }
+
+    /** 24.9 -> "24,90 €" - ceny prichadzaju v mene klienta (EUR). */
+    private fun formatPrice(value: Double): String =
+        String.format(java.util.Locale("sk"), "%.2f €", value)
 
     /**
      * Notifikacia otvara appku priamo na analyze daneho miesta - bez
      * PendingIntent by klepnutie nerobilo nic. Kazdy spoj ma vlastne ID, aby si
      * upozornenia navzajom neprepisovali.
      */
-    private fun notify(trip: WatchedTrip, title: String, text: String) {
+    private fun notify(trip: WatchedTrip, title: String, text: String, idSuffix: String = "") {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -228,7 +288,8 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         ) {
             return
         }
-        val requestCode = trip.id.hashCode()
+        // suffix odlisuje druhy sprav (miesta / cena / vyluka), aby sa neprepisovali
+        val requestCode = (trip.id + idSuffix).hashCode()
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_COACH, trip.coach)

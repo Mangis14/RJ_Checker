@@ -84,6 +84,8 @@ data class ComfortSummary(
     val best: SeatPick?,
     /** volne miesta po triedach (Relax, Low cost, Standard, Business) */
     val byClass: List<ClassAvailability> = emptyList(),
+    /** meskanie, vyluky a nastupiste - z toho isteho volania, ziadne navyse */
+    val status: RouteStatus? = null,
 )
 
 /**
@@ -96,6 +98,8 @@ data class ClassAvailability(
     val seatClass: String,
     val freeSeats: Int,
     val byKind: Map<SeatKind, Int>,
+    /** cena triedy z detailu spoja; null ked ju API pre triedu neposle */
+    val price: ClassPrice? = null,
 ) {
     /** Vypredana trieda - prave tu ma zmysel sledovat. */
     val soldOut: Boolean get() = freeSeats == 0
@@ -122,6 +126,12 @@ class Journey(val stops: List<JourneyStop>) {
 
     /** Layouty voznov dodava volajuci - core modul sam po sieti nesiaha. */
     var layoutProvider: (Deck) -> CoachLayout? = { null }
+
+    /** Ceny po triedach z detailu spoja; kluc je seatClassKey. */
+    var classPrices: Map<String, ClassPrice> = emptyMap()
+
+    /** Meskanie, vyluky a nastupiste z detailu spoja. */
+    var status: RouteStatus? = null
 
     /**
      * Volne miesta rozpadnute na triedy a typy sedadiel.
@@ -158,7 +168,7 @@ class Journey(val stops: List<JourneyStop>) {
             }
         }
         return free.map { (cls, count) ->
-            ClassAvailability(cls, count, kinds[cls]?.toMap() ?: emptyMap())
+            ClassAvailability(cls, count, kinds[cls]?.toMap() ?: emptyMap(), classPrices[cls])
         }.sortedByDescending { it.freeSeats }
     }
 
@@ -193,6 +203,7 @@ class Journey(val stops: List<JourneyStop>) {
             emptyPairs = pairs,
             best = recommend(seatClass, limit = 1).firstOrNull(),
             byClass = availabilityByClass(),
+            status = status,
         )
     }
 

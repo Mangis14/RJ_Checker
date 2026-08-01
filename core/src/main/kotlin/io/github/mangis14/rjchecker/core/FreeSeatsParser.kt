@@ -100,6 +100,7 @@ object FreeSeatsParser {
                     }
                 } ?: emptyList(),
                 decks = decks,
+                cateringEnabled = vo.str("cateringEnabled") == "true",
             )
         }
         if (vehicles.isEmpty()) return null

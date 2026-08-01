@@ -46,6 +46,8 @@ data class Vehicle(
     val standard: String?,
     val seatClasses: List<String>,
     val decks: List<Deck>,
+    /** vo vozni sa da objednat obcerstvenie (donaska na miesto) */
+    val cateringEnabled: Boolean = false,
 )
 
 /** Odpoved POST /routes/freeSeats pre jeden usek - obsahuje vsetky vozne naraz. */

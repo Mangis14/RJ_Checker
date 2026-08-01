@@ -42,6 +42,16 @@ class FreeSeatsParserTest {
     }
 
     @Test
+    fun `cateringEnabled sa cita z vozna`() {
+        val s = assertNotNull(section)
+        // v suprave Praha - Kosice ma aspon jeden vozen donasku obcerstvenia
+        assertTrue(
+            s.vehicles.any { it.cateringEnabled },
+            "ocakavam aspon jeden vozen s obcerstvenim",
+        )
+    }
+
+    @Test
     fun `seatConstraint sa preklada na priznaky miesta`() {
         val s = assertNotNull(section)
         val all = s.vehicles.flatMap { it.decks }.flatMap { it.seats }

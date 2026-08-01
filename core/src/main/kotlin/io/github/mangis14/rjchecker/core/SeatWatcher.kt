@@ -22,17 +22,25 @@ data class SeatSnapshot(
     val emptyBays: Set<String> = emptySet(),
     /** volne miesta sledovanej triedy v celom vlaku, zapisane ako "5-32" */
     val classFreeSeats: Set<String> = emptySet(),
+    /** cena sledovanej triedy; null = nezname (starsi snapshot, chyba v API) */
+    val classPrice: Double? = null,
+    /** akciova cena prave platila */
+    val actionPrice: Boolean = false,
+    /** texty vyluk a mimoriadnosti na trase - hlasia sa len NOVE */
+    val notices: Set<String> = emptySet(),
 ) {
     companion object {
         fun of(
             analysis: SeatAnalysis,
             coachFreeSeats: Set<Int> = emptySet(),
             emptyBays: Set<String> = emptySet(),
+            notices: Set<String> = emptySet(),
         ): SeatSnapshot = SeatSnapshot(
             seats = analysis.neighbours.associate { it.seat to it.freeWholeWay },
             freeInCoach = analysis.freeInCoach,
             coachFreeSeats = coachFreeSeats,
             emptyBays = emptyBays,
+            notices = notices,
         )
     }
 }
@@ -124,6 +132,36 @@ object SeatWatcher {
             "vozeň $coach, miesto $seat$note"
         }
         return if (keys.size <= max) shown else "$shown +${keys.size - max} ďalších"
+    }
+
+    /** Pokles ceny sledovanej triedy medzi dvoma kolami. */
+    data class PriceDrop(val from: Double, val to: Double)
+
+    /**
+     * Klesla cena triedy oproti minulemu kolu?
+     *
+     * Prve kolo (previous == null) ani kolo bez znamej predoslej ceny nehlasi
+     * nic - inak by sa "poklesom" stala uz prva zistena cena.
+     */
+    fun priceDropped(previous: SeatSnapshot?, current: SeatSnapshot): PriceDrop? {
+        val before = previous?.classPrice ?: return null
+        val now = current.classPrice ?: return null
+        return if (now < before) PriceDrop(before, now) else null
+    }
+
+    /** Akciova cena sa objavila (v minulom kole nebola). */
+    fun actionPriceAppeared(previous: SeatSnapshot?, current: SeatSnapshot): Boolean =
+        previous != null && !previous.actionPrice && current.actionPrice
+
+    /**
+     * Vyluky a mimoriadnosti, ktore v minulom kole neboli.
+     *
+     * Porovnavaju sa cele texty - API neposiela ziadne id, ale texty su
+     * stabilne, takze rovnaka vyluka sa druhykrat nehlasi.
+     */
+    fun newNotices(previous: SeatSnapshot?, current: SeatSnapshot): List<String> {
+        if (previous == null) return emptyList()
+        return (current.notices - previous.notices).sorted()
     }
 
     /** Cisla miest do textu notifikacie, dlhy zoznam sa skrati. */

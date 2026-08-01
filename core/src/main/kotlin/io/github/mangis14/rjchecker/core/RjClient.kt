@@ -24,10 +24,48 @@ data class TrainOption(
     val arrival: String,          // HH:mm
     val departureIso: String,
     val freeSeats: Int,
+    /** najnizsia cena listka; null ked ju API neposle */
+    val priceFrom: Double? = null,
+    /** aspon jedna cena je akciova */
+    val actionPrice: Boolean = false,
 )
+
+/**
+ * Zhrnutie jedneho dna pre vodorovny datumovy pas - najnizsia cena a volne
+ * miesta cez vsetky priame vlaky dna. Pocita sa z toho isteho vyhladavania,
+ * ktore vrati zoznam spojov, takze jeden den stoji jedno volanie.
+ */
+data class DayOverview(
+    val trains: Int,
+    val freeSeats: Int,
+    val priceFrom: Double?,
+) {
+    companion object {
+        fun of(trains: List<TrainOption>): DayOverview = DayOverview(
+            trains = trains.size,
+            freeSeats = trains.sumOf { it.freeSeats },
+            priceFrom = trains.mapNotNull { it.priceFrom }.minOrNull(),
+        )
+    }
+}
 
 /** Stanica - id pre API, nazov pre uzivatela. */
 data class StationRef(val id: Long, val name: String)
+
+/** Trieda z /consts/seatClasses - nazov a popis pre uzivatela. */
+data class SeatClassInfo(
+    val key: String,
+    val title: String,
+    val shortDescription: String?,
+    val description: String?,
+)
+
+/** Standard vozna z /consts/vehicleStandards (YELLOW, ASTRA, ...). */
+data class VehicleStandardInfo(
+    val key: String,
+    val name: String,
+    val description: String?,
+)
 
 /**
  * Ulozisko SVG layoutov voznov.
@@ -164,12 +202,41 @@ class RjClient(
     }
 
     /** Kluc triedy -> nazov pre uzivatela, napr. C1 -> "Relax (2. tr.)". */
-    fun seatClassTitles(): Map<String, String> {
+    fun seatClassTitles(): Map<String, String> =
+        seatClassInfo().mapValues { it.value.title }
+
+    /**
+     * Plny popis tried z /consts/seatClasses - okrem nazvu aj marketingovy
+     * popis. Konstanty sa nemenia, staci ich nacitat raz pri starte.
+     */
+    fun seatClassInfo(): Map<String, SeatClassInfo> {
         val root = json.parseToJsonElement(request("GET", "/consts/seatClasses")).jsonArray
         return root.mapNotNull {
             val o = it.jsonObject
             val key = (o["key"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-            key to ((o["title"] as? JsonPrimitive)?.content ?: key)
+            key to SeatClassInfo(
+                key = key,
+                title = (o["title"] as? JsonPrimitive)?.content?.trim() ?: key,
+                shortDescription = (o["shortDescription"] as? JsonPrimitive)?.content?.takeIf { s -> s != "null" },
+                description = (o["description"] as? JsonPrimitive)?.content?.takeIf { s -> s != "null" },
+            )
+        }.toMap()
+    }
+
+    /**
+     * Standardy voznov z /consts/vehicleStandards - nazov a popis pre kluc,
+     * ktory posiela freeSeats pri kazdom vozni (YELLOW, ASTRA, ...).
+     */
+    fun vehicleStandards(): Map<String, VehicleStandardInfo> {
+        val root = json.parseToJsonElement(request("GET", "/consts/vehicleStandards")).jsonArray
+        return root.mapNotNull {
+            val o = it.jsonObject
+            val key = (o["key"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            key to VehicleStandardInfo(
+                key = key,
+                name = (o["name"] as? JsonPrimitive)?.content?.trim() ?: key,
+                description = (o["description"] as? JsonPrimitive)?.content?.takeIf { s -> s != "null" },
+            )
         }.toMap()
     }
 
@@ -200,6 +267,8 @@ class RjClient(
                 arrival = arr.substring(11, 16),
                 departureIso = dep,
                 freeSeats = (o["freeSeatsCount"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                priceFrom = (o["priceFrom"] as? JsonPrimitive)?.content?.toDoubleOrNull(),
+                actionPrice = (o["actionPrice"] as? JsonPrimitive)?.content == "true",
             )
         }
     }

@@ -1,6 +1,13 @@
 package io.github.mangis14.rjchecker
 
 import androidx.compose.ui.graphics.Color
+import java.util.Locale
+
+/** 24.9 -> "24,90 €". Ceny prichadzaju v mene klienta (EUR). */
+fun priceLabel(value: Double): String = String.format(Locale("sk"), "%.2f €", value)
+
+/** Kompaktny zapis do uzkeho datumoveho chipu: 24.9 -> "24,90€". */
+fun priceCompact(value: Double): String = String.format(Locale("sk"), "%.2f€", value)
 
 /**
  * Vizualny styl triedy - farba a nazov pre "marketingovy" tag.

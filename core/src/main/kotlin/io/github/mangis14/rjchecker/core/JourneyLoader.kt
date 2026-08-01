@@ -161,6 +161,9 @@ class JourneyLoader(
         if (loaded.isEmpty()) throw RjApiException("Nepodarilo sa nacitat obsadenost ani jednej zastavky")
 
         return Journey(loaded).apply {
+            // z detailu, ktory sa aj tak stahoval kvoli sectionId - ziadne volanie navyse
+            classPrices = RouteDetailParser.prices(detail)
+            status = RouteDetailParser.status(detail)
             layoutProvider = { deck ->
                 deck.layoutUrl?.let { url ->
                     client.layoutSvg(url)?.let { svg ->
