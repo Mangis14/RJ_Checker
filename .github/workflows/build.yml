@@ -17,20 +17,35 @@ jobs:
       DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
 
+    # Akcie su na verziach pre Node.js 24 - GitHub Node.js 20 vyradil a stare
+    # verzie (setup-android@v3, setup-java@v4) na runneri prestali fungovat.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
+      # Runner ma Android SDK predinstalovane (ANDROID_HOME). Akcia ho len
+      # doplni o licencie a nastroje - ked zlyha, build skusi predinstalovane.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        continue-on-error: true
+
+      - name: Check Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK/platforms" ]; then
+            echo "::error::Android SDK sa nenaslo - ani z akcie, ani predinstalovane na runneri."
+            exit 1
+          fi
+          echo "Android SDK: $SDK"
+          ls "$SDK/platforms"
 
       # Testy gatuju build: ked spadne logika, APK sa ani nezacne stavat.
       # `core` je cisty Kotlin/JVM, takze na testy netreba Android SDK.
@@ -39,7 +54,7 @@ jobs:
 
       - name: Upload test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: core-test-report
           path: |
@@ -61,7 +76,7 @@ jobs:
         run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rjseat-debug-apk
           path: app/build/outputs/apk/debug/*.apk
