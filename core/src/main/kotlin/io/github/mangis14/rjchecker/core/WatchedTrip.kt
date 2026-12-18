@@ -39,7 +39,7 @@ data class WatchedTrip(
 
     /** Kratky popis pre zoznam sledovanych a pre notifikaciu. */
     val label: String get() =
-        if (isClassWatch) "trieda $seatClass" else "vozeň $coach, miesto $seat"
+        seatClass?.let { "trieda ${SeatClassNames.label(it)}" } ?: "vozeň $coach, miesto $seat"
 }
 
 /**

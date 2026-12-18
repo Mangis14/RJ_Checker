@@ -158,7 +158,8 @@ class ClassWatchTest {
         )
         assertTrue(base.isClassWatch)
         assertEquals("R1-class-C1", base.id)
-        assertTrue(base.label.contains("C1"))
+        // technicky kluc C1 sa uzivatelovi neukazuje - preklada sa na nazov triedy
+        assertEquals("trieda Relax", base.label)
         // sledovanie miesta v tom istom spoji je iny zaznam
         assertTrue(base.id != base.copy(seatClass = null, coach = 6, seat = 32).id)
     }

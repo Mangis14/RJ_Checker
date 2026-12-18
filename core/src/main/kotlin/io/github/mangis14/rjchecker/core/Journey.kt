@@ -207,10 +207,22 @@ class Journey(val stops: List<JourneyStop>) {
         )
     }
 
+    /**
+     * Mapa vozna na vykreslenie, alebo null ked sa layout neda precitat.
+     * Siaha po SVG layoute, takze volajuci ju ma pustat na IO vlakne.
+     */
+    fun coachMap(coach: Int): CoachMap? {
+        val deck = firstStop()?.section?.vehicle(coach)?.decks?.firstOrNull() ?: return null
+        val layout = layoutOf(deck) ?: return null
+        return CoachMap.of(layout, deck.seats.map { it.index })
+    }
+
     private val layoutCache = HashMap<String, CoachLayout?>()
 
-    private fun layoutOf(deck: Deck): CoachLayout? =
+    // UI kresli mapy voznov a zaroven analyzuje miesto - oboje z inych vlakien
+    private fun layoutOf(deck: Deck): CoachLayout? = synchronized(layoutCache) {
         layoutCache.getOrPut(deck.layoutUrl ?: deck.name) { layoutProvider(deck) }
+    }
 
     private fun firstStop(): JourneyStop? = stops.minByOrNull { it.order }
 

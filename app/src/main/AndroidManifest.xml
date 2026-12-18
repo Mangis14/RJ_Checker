@@ -2,11 +2,35 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- notifikacie o uvolnenom mieste, od Androidu 13 sa pyta za behu -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!--
+      Budik, ktory prezije uspavanie telefonu (Doze). Samotny WorkManager
+      Android v Doze odklada aj o hodiny - preto notifikacie nechodili.
+      SCHEDULE_EXACT_ALARM plati pre Android 12, USE_EXACT_ALARM od 13 (udeli sa
+      automaticky; appka sa nedistribuuje cez Google Play, takze to smie).
+    -->
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- po restarte telefonu treba budik nastavit znova -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- dialog "povolit beh na pozadi bez obmedzeni" priamo z appky -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- WorkManager spusta rychlu kontrolu na Androide 8-11 ako foreground sluzbu -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
     <application
+        android:name=".RjSeatApplication"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="RJ Seat"
         android:supportsRtl="true"
         android:theme="@style/Theme.RjSeat">
@@ -15,11 +39,32 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="RJ Seat"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- budik kontroly; nie je exportovany - spusta ho len vlastny PendingIntent -->
+        <receiver
+            android:name=".watch.WatchAlarmReceiver"
+            android:exported="false" />
+
+        <!-- tlacidlo "Prestať sledovať" priamo v notifikacii -->
+        <receiver
+            android:name=".watch.StopWatchReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".watch.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

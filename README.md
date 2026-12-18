@@ -103,49 +103,43 @@ takže práve tam je vidno, kde niekto vystupuje.
 
 Modul [app/](app) je tenká Compose vrstva nad `core`. Postup v appke:
 
-1. **Odkiaľ / kam / dátum** → nájde priame vlaky (default Praha hl.n. → Košice žst.)
-2. **Vyber spoj** → načíta súpravu jedným volaním
-3. **Vyber vozeň a svoje miesto** → mriežka miest, zelené voľné, sivé obsadené.
+1. **Odkiaľ / kam / dátum** → hľadanie staníc bez ohľadu na diakritiku, posledné
+   trasy na jedno klepnutie a pod každým dňom najnižšia cena
+2. **Vyber spoj** → časy, dĺžka cesty, cena, meškanie, výluky, voľné miesta
+   a ceny po triedach a zvonček na stráženie triedy
+3. **Vyber vozeň a svoje miesto** → zloženie vlaku a **mapa vozňa** s reálnym
+   rozložením miest (ulička, kupé, stolíky), zelené voľné, sivé obsadené.
    Ak už máš lístok, klepni na **svoje miesto aj keď je obsadené** — appka sa
    spýta, či je tvoje, a potom sleduje susedov. Vlastné zakúpené miesto je
    z pohľadu API obsadené, takže bez toho by sa hlavný scenár nedal spustiť.
-4. **Výsledok** → kto je okolo teba, od ktorej stanice sa uvoľní, pokojnejšie miesta,
-   a prepínač **Sledovať toto miesto**
+4. **Výsledok** → mini mapa tvojho oddielu, kto je okolo teba, od ktorej stanice
+   sa uvoľní, pokojnejšie miesta a tlačidlo **Sledovať toto miesto**
 
 Načítanie je zámerne dvojfázové. Výber miesta potrebuje jedno volanie (odpoveď
 obsahuje všetky vozne), kým otázka „od ktorej stanice sa miesto uvoľní" vyžaduje
 prechod všetkými zastávkami — asi 30 volaní. Preto sa zoznam miest zobrazí hneď
 a plná analýza dobehne na pozadí, namiesto toho, aby si čakal na začiatku.
 
-Sledovanie beží cez WorkManager každých 15 minút (to je minimum, ktoré Android
-pre periodickú prácu povoľuje) a notifikuje **len pri skutočnej zmene** voči
-poslednému uloženému stavu.
+Sledovanie spúšťa **budík, ktorý prežije uspatie telefónu**, a WorkManager ako
+záloha. Hneď po zapnutí príde **potvrdenie**, že sledovanie beží, potom už len
+**skutočné zmeny** voči poslednému stavu. Upozornenia o miestach a výlukách idú
+cez kanál s vysokou dôležitosťou — vyskočia navrchu obrazovky ako push.
 
-Notifikácia vždy uvádza **čísla miest**, nie len počet — samotné „uvoľnilo sa
-miesto vo vozni 7" človeku nepovie, kam si má sadnúť. Preto si snapshot pamätá
-celý zoznam voľných miest vo vozni, nie len ich počet. Klepnutie otvorí appku
-priamo na analýze sledovaného miesta.
+Zvonček na úvodnej obrazovke otvorí **kontrolný zoznam notifikácií** (povolenie,
+vyskakovanie, šetrič batérie, presné budíky) s tlačidlom na opravu každej
+položky, skúšobnou notifikáciou a časom poslednej kontroly na pozadí.
 
-Priorita je: **celý uvoľnený oddiel** (najsilnejší signál — dá sa presunúť
-a cestovať sám), potom zmena na **susedných** miestach, až potom ostatné miesta
-vo vozni.
+Notifikácia vždy uvádza **čísla miest**, má tlačidlo **Prestať sledovať** a
+klepnutie otvorí appku priamo na sledovanom mieste alebo triede. Priorita je
+**celý uvoľnený oddiel**, potom **susedné** miesta, až potom zvyšok vozňa.
 
-Sledovať sa dá aj **celá trieda v spoji** namiesto konkrétneho miesta — „daj
-vedieť, keď sa uvoľní hocijaký Relax". Zapína sa tlačidlom pri triede v zozname
-spojov, netreba na to vyberať vozeň ani miesto.
+Sledovať sa dá aj **celá trieda v spoji** — zvončekom pri triede v zozname
+spojov. Vypredané triedy sú tam zhrnuté do čipov so zvončekom, lebo práve tie
+sa oplatí strážiť. Pri triede s množstvom voľných miest sa uvoľnené miesto
+nehlási (bol by to spam), len cena a výluky.
 
-**Vypredaná trieda sa v zozname zobrazuje tiež** — s označením „Vypredané"
-a tlačidlom „Strážiť". Práve tam má sledovanie najväčší zmysel; triedu, kde je
-voľno, si človek jednoducho kúpi.
-
-Pohodlie (či je voľné aj miesto vedľa) sa v upozornení **označuje, nie filtruje**.
-Pri vypredanej triede treba vedieť o každom uvoľnenom mieste, aj keby vedľa
-niekto sedel — filter by práve prvé uvoľnené miesto zamlčal.
-
-Sledovať sa dá **viac spojov naraz** — cesta tam aj späť, alebo dva kandidátske
-vlaky. Každý má vlastný snapshot, takže sa zmeny hlásia nezávisle a prvé kolo
-daného spoja nehlási nič. Notifikácie majú vlastné ID podľa spoja, takže si
-navzájom neprepisujú.
+Sledovať sa dá **viac spojov naraz** a pri každom je vidno stav poslednej
+kontroly. Podrobnosti: [docs/FEATURES.md](docs/FEATURES.md), kapitoly 9–12.
 
 ### Build APK
 
@@ -251,7 +245,9 @@ lokálne bez Android SDK. Android modul nad ním bude len tenká vrstva.
 ./gradlew :core:test
 ```
 
-23 testov, bežia z fixtures bez siete. Stavia sa na tom, čo sa dá obhájiť
+Vyše 120 testov, bežia z fixtures bez siete — vrátane rozhodovania o
+notifikáciách (`WatchEvaluatorTest`) nad reálnou odpoveďou API a mapy vozňa
+nad všetkými odchytenými layoutmi (`CoachMapTest`). Stavia sa na tom, čo sa dá obhájiť
 z fyzickej podoby vozňa — napríklad že kupéčkový vozeň má 6-miestne kupé s dvoma
 miestami vedľa a jedným oproti, a že veľkopriestorový 2+2 vozeň má presne jedného
 suseda vedľa.
@@ -262,6 +258,11 @@ Dva testy stoja za zmienku, lebo zachytávajú chyby, ktoré tu naozaj boli:
   hlásila „pokoj do Olomouc" pri mieste voľnom už z Prahy, čo je logicky nemožné.
 - `prve kolo nehlasi nic` — bez toho by appka pri každom spustení vypálila
   notifikáciu o zmene, ktorá sa nestala.
+
+Android modul má navyše Robolectric testy (`./docker/build.ps1 -Task
+:app:testDebugUnitTest`): overujú, že upozornenie ide cez vyskakovací kanál, že
+sa nastaví budík „allow while idle", že funguje tlačidlo v notifikácii, a
+vykreslia každú obrazovku nad reálnymi dátami do `app/build/screenshots/`.
 
 Build adresár je zámerne mimo projektu (`~/.rjseat-build`, prebije sa premennou
 `RJSEAT_BUILD_DIR`) — projekt leží v OneDrive a jeho synchronizácia drží súbory

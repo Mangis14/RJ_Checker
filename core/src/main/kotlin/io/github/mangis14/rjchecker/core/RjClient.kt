@@ -28,6 +28,10 @@ data class TrainOption(
     val priceFrom: Double? = null,
     /** aspon jedna cena je akciova */
     val actionPrice: Boolean = false,
+    /** dlzka cesty ako text z API, napr. "08:27 h" */
+    val travelTime: String? = null,
+    /** spoj hlasi mimoriadnost (vyluku, obmedzenie) */
+    val notices: Boolean = false,
 )
 
 /**
@@ -269,6 +273,11 @@ class RjClient(
                 freeSeats = (o["freeSeatsCount"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
                 priceFrom = (o["priceFrom"] as? JsonPrimitive)?.content?.toDoubleOrNull(),
                 actionPrice = (o["actionPrice"] as? JsonPrimitive)?.content == "true",
+                // API medzi cislo a "h" vklada nedelitelnu medzeru - sjednotit
+                travelTime = (o["travelTime"] as? JsonPrimitive)?.content
+                    ?.takeIf { it != "null" && it.isNotBlank() }
+                    ?.replace('\u00A0', ' '),
+                notices = (o["notices"] as? JsonPrimitive)?.content == "true",
             )
         }
     }

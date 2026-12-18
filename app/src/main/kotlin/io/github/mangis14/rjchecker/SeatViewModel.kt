@@ -1,28 +1,27 @@
 package io.github.mangis14.rjchecker
 
-import io.github.mangis14.rjchecker.core.ClassPrice
-import io.github.mangis14.rjchecker.core.ComfortSummary
-import io.github.mangis14.rjchecker.core.DayOverview
-import io.github.mangis14.rjchecker.core.Deck
-import io.github.mangis14.rjchecker.core.FreeClassSeat
-import io.github.mangis14.rjchecker.core.FreeSeatsSection
-import io.github.mangis14.rjchecker.core.Journey
-import io.github.mangis14.rjchecker.core.JourneyLoader
-import io.github.mangis14.rjchecker.core.JourneyStop
-import io.github.mangis14.rjchecker.core.RjClient
-import io.github.mangis14.rjchecker.core.RouteStatus
-import io.github.mangis14.rjchecker.core.SeatAnalysis
-import io.github.mangis14.rjchecker.core.SeatClassInfo
-import io.github.mangis14.rjchecker.core.SeatPick
-import io.github.mangis14.rjchecker.core.SeatSnapshot
-import io.github.mangis14.rjchecker.core.StationRef
-import io.github.mangis14.rjchecker.core.TrainOption
-import io.github.mangis14.rjchecker.core.VehicleStandardInfo
-import io.github.mangis14.rjchecker.core.WatchedTrip
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
+import io.github.mangis14.rjchecker.core.DayOverview
+import io.github.mangis14.rjchecker.core.FreeSeatsSection
+import io.github.mangis14.rjchecker.core.Journey
+import io.github.mangis14.rjchecker.core.JourneyLoader
+import io.github.mangis14.rjchecker.core.RjApiException
+import io.github.mangis14.rjchecker.core.RjClient
+import io.github.mangis14.rjchecker.core.StationRef
+import io.github.mangis14.rjchecker.core.TrainOption
+import io.github.mangis14.rjchecker.core.WatchedTrip
+import io.github.mangis14.rjchecker.ui.ClassWatchView
+import io.github.mangis14.rjchecker.ui.Step
+import io.github.mangis14.rjchecker.ui.UiActions
+import io.github.mangis14.rjchecker.ui.UiState
+import io.github.mangis14.rjchecker.watch.WatchChecker
+import io.github.mangis14.rjchecker.watch.WatchScheduler
+import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,77 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Krok, v ktorom sa uzivatel nachadza. */
-enum class Step { PICK_TRIP, PICK_TRAIN, PICK_SEAT, RESULT }
-
-data class UiState(
-    val step: Step = Step.PICK_TRIP,
-    val busy: Boolean = false,
-    val progress: String? = null,
-    val error: String? = null,
-
-    val stations: List<StationRef> = emptyList(),
-    val date: String = LocalDate.now().toString(),
-    val from: StationRef? = null,
-    val to: StationRef? = null,
-
-    val trains: List<TrainOption> = emptyList(),
-    val train: TrainOption? = null,
-    /** pohodlie pre kazdy spoj, kluc je routeId - dopluje sa postupne */
-    val comfort: Map<String, ComfortSummary> = emptyMap(),
-    val comfortLoading: Boolean = false,
-
-    /** Obsadenost pre cely usek - staci na vyber vozna a miesta (1 volanie). */
-    val quickSection: FreeSeatsSection? = null,
-    val coach: Int? = null,
-    val seat: Int? = null,
-
-    /**
-     * Obsadene miesto, na ktore uzivatel klikol - caka na potvrdenie.
-     *
-     * Vlastne zakupene miesto je z pohladu API obsadene (sedi na nom prave on),
-     * takze bez tohto sa hlavny scenar "sleduj susedov mojho miesta" neda
-     * vobec spustit.
-     */
-    val pendingOccupiedSeat: Int? = null,
-
-    val analysis: SeatAnalysis? = null,
-    val recommendations: List<SeatPick> = emptyList(),
-    val seatClassTitles: Map<String, String> = emptyMap(),
-    val watching: Boolean = false,
-    /** sledovane spoje - da sa k nim vratit jednym klepnutim */
-    val watchedTrips: List<WatchedTrip> = emptyList(),
-    /** true = plna analyza (vsetky zastavky) uz prebehla */
-    val fullScanDone: Boolean = false,
-
-    /** meskanie, vyluky a nastupiste vybraneho spoja */
-    val routeStatus: RouteStatus? = null,
-    /** popisy tried z /consts/seatClasses - na dialog "co je Relax" */
-    val classInfo: Map<String, SeatClassInfo> = emptyMap(),
-    /** kluc triedy, ktorej popis je prave otvoreny v dialogu */
-    val classInfoShown: String? = null,
-    /** nazvy a popisy standardov voznov (YELLOW, ASTRA, ...) */
-    val vehicleStandards: Map<String, VehicleStandardInfo> = emptyMap(),
-    /** prehlad dni pre datumovy pas: datum -> najnizsia cena a volne miesta */
-    val dayOverview: Map<String, DayOverview> = emptyMap(),
-
-    /**
-     * Prehlad sledovanej TRIEDY - co sa zobrazi po klepnuti na sledovanie
-     * triedy. Trieda nema vozen ani miesto, takze analyza miesta nedava zmysel;
-     * namiesto nej sa ukazu volne miesta triedy s moznostou skocit na analyzu
-     * konkretneho.
-     */
-    val classResult: ClassWatchView? = null,
-)
-
-/** Data pre obrazovku sledovanej triedy. */
-data class ClassWatchView(
-    val trip: WatchedTrip,
-    val seats: List<FreeClassSeat>,
-    val price: ClassPrice?,
-)
-
-class SeatViewModel(app: Application) : AndroidViewModel(app) {
+class SeatViewModel(app: Application) : AndroidViewModel(app), UiActions {
 
     private val client = RjClient(layoutStore = FileLayoutStore(app))
     private val prefs = TripPrefs(app)
@@ -111,75 +40,144 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    /** Nacitany spoj - z neho sa cita analyza miesta aj mapy voznov. */
     private var journey: Journey? = null
     private var stationNames: Map<Long, String> = emptyMap()
 
+    /** Posledna operacia, ktora zlyhala - tlacidlo "Skúsiť znova" ju zopakuje. */
+    private var lastFailed: (() -> Unit)? = null
+
+    private var dayOverviewJob: Job? = null
+    private var comfortJob: Job? = null
+    private var seatJob: Job? = null
+    private var mapsJob: Job? = null
+
+    private val app get() = getApplication<Application>()
+
     init {
+        _state.update { it.copy(recentRoutes = prefs.recentRoutes()) }
+        refreshWatched()
+        refreshHealth()
         loadStations()
-    }
-
-    private fun fail(e: Throwable) = _state.update {
-        it.copy(busy = false, progress = null, error = e.message ?: e.toString())
-    }
-
-    fun dismissError() = _state.update { it.copy(error = null) }
-
-    private fun loadStations() = viewModelScope.launch {
-        _state.update { it.copy(busy = true) }
-        runCatching {
-            withContext(Dispatchers.IO) {
-                Triple(client.stations(), client.seatClassInfo(), client.vehicleStandards())
+        // dobehla kontrola na pozadi -> obnovit "Kontrolované pred X min"
+        viewModelScope.launch {
+            WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(WatchScheduler.NOW_WORK).collect { refreshWatched() }
+        }
+        // casy "pred X min" sa maju posuvat, aj ked sa nic ine nedeje
+        viewModelScope.launch {
+            while (true) {
+                delay(30_000)
+                refreshWatched()
             }
-        }.onSuccess { (stations, classInfo, standards) ->
-            stationNames = stations.associate { it.id to it.name }
-            val watched = prefs.trips()
-            val saved = watched.lastOrNull()
-            _state.update {
-                it.copy(
-                    busy = false,
-                    stations = stations,
-                    seatClassTitles = classInfo.mapValues { (_, v) -> v.title },
-                    classInfo = classInfo,
-                    vehicleStandards = standards,
-                    // Praha hl.n. -> Kosice zst. ako rozumny default
-                    from = stations.firstOrNull { s -> s.id == (saved?.fromId ?: 372825000L) }
-                        ?: stations.firstOrNull { s -> s.id == 372825000L },
-                    to = stations.firstOrNull { s -> s.id == (saved?.toId ?: 1763018007L) }
-                        ?: stations.firstOrNull { s -> s.id == 1763018007L },
-                    date = saved?.date ?: it.date,
-                    watchedTrips = watched,
-                )
-            }
-            loadDayOverview()
-        }.onFailure { fail(it) }
+        }
     }
 
-    fun setDate(date: String) = _state.update { it.copy(date = date) }
-    fun setFrom(station: StationRef) {
+    // ------------------------------------------------------------ navigacia
+
+    private fun go(step: Step) = _state.update {
+        if (it.step == step) it else it.copy(step = step, backStack = it.backStack + it.step)
+    }
+
+    override fun back() {
+        val leaving = _state.value.step
+        if (leaving == Step.RESULT) seatJob?.cancel()
+        _state.update { s ->
+            s.copy(
+                step = s.backStack.lastOrNull() ?: Step.HOME,
+                backStack = s.backStack.dropLast(1),
+                error = null,
+                busy = false,
+                progress = null,
+                pendingOccupiedSeat = null,
+            )
+        }
+    }
+
+    private fun friendly(e: Throwable): String = when {
+        e is RjApiException && e.status != null -> "Server RegioJetu odpovedal chybou ${e.status}. Skús to o chvíľu."
+        e is IOException -> "Nepodarilo sa spojiť so serverom RegioJetu. Skontroluj internet."
+        else -> e.message ?: e.toString()
+    }
+
+    private fun fail(e: Throwable, retry: () -> Unit) {
+        if (e is CancellationException) return
+        lastFailed = retry
+        _state.update { it.copy(busy = false, progress = null, error = friendly(e)) }
+    }
+
+    override fun dismissError() = _state.update { it.copy(error = null) }
+
+    override fun retry() {
+        val action = lastFailed ?: return
+        lastFailed = null
+        _state.update { it.copy(error = null) }
+        action()
+    }
+
+    override fun dismissSnack() = _state.update { it.copy(snack = null) }
+
+    private fun snack(text: String) = _state.update { it.copy(snack = text) }
+
+    // ------------------------------------------------------------ trasa
+
+    private fun loadStations() {
+        viewModelScope.launch {
+            _state.update { it.copy(stationsLoading = true) }
+            runCatching { withContext(Dispatchers.IO) { client.stations() } }
+                .onSuccess { stations ->
+                    stationNames = stations.associate { it.id to it.name }
+                    val recent = prefs.recentRoutes().firstOrNull()
+                    fun find(id: Long?) = id?.let { wanted -> stations.firstOrNull { it.id == wanted } }
+                    _state.update {
+                        it.copy(
+                            stations = stations,
+                            stationsLoading = false,
+                            // posledna trasa, inak Praha hl.n. -> Kosice zst.
+                            from = it.from ?: find(recent?.first?.id) ?: find(PRAHA),
+                            to = it.to ?: find(recent?.second?.id) ?: find(KOSICE),
+                        )
+                    }
+                    loadDayOverview()
+                }
+                .onFailure {
+                    _state.update { s -> s.copy(stationsLoading = false) }
+                    fail(it) { loadStations() }
+                }
+            // konstanty zvlast - ich vypadok nesmie zablokovat appku
+            runCatching { withContext(Dispatchers.IO) { client.seatClassInfo() } }.onSuccess { info ->
+                _state.update { it.copy(classInfo = info, seatClassTitles = info.mapValues { (_, v) -> v.title }) }
+            }
+            runCatching { withContext(Dispatchers.IO) { client.vehicleStandards() } }.onSuccess { standards ->
+                _state.update { it.copy(vehicleStandards = standards) }
+            }
+        }
+    }
+
+    override fun setDate(date: String) = _state.update { it.copy(date = date) }
+
+    override fun setFrom(station: StationRef) {
         _state.update { it.copy(from = station) }
         loadDayOverview()
     }
-    fun setTo(station: StationRef) {
+
+    override fun setTo(station: StationRef) {
         _state.update { it.copy(to = station) }
         loadDayOverview()
     }
-    fun swapStations() {
+
+    override fun swapStations() {
         _state.update { it.copy(from = it.to, to = it.from) }
         loadDayOverview()
     }
 
-    /** Popis triedy (dialog "co je Relax") - otvara sa klepnutim na tag triedy. */
-    fun showClassInfo(key: String) = _state.update { it.copy(classInfoShown = key) }
-    fun dismissClassInfo() = _state.update { it.copy(classInfoShown = null) }
-
-    private var dayOverviewJob: Job? = null
+    override fun pickRecentRoute(from: StationRef, to: StationRef) {
+        _state.update { it.copy(from = from, to = to) }
+        loadDayOverview()
+    }
 
     /**
      * Prehlad 28 dni pre datumovy pas - najnizsia cena a volne miesta v den.
-     *
-     * Jeden den = jedno vyhladavanie (male JSON), nacitava sa lenivo na pozadi
-     * a vysledky pribudaju po jednom, takze pas nikoho nezdrzuje. Pri zmene
-     * trasy sa rozbehnuty prechod zrusi a zacne odznova.
+     * Jeden den = jedno male vyhladavanie, vysledky pribudaju po jednom.
      */
     private fun loadDayOverview() {
         dayOverviewJob?.cancel()
@@ -200,58 +198,37 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Presun na odporucene miesto - z vysledku sa da rovno skocit na iny navrh. */
-    fun jumpToSeat(coach: Int, seat: Int) {
-        _state.update { it.copy(coach = coach) }
-        selectSeat(seat)
-    }
-    fun back() = _state.update {
-        when (it.step) {
-            // prehlad triedy sa otvara priamo z prvej obrazovky, tak sa tam aj vracia
-            Step.RESULT ->
-                if (it.classResult != null) {
-                    it.copy(step = Step.PICK_TRIP, classResult = null, analysis = null, recommendations = emptyList())
-                } else {
-                    it.copy(step = Step.PICK_SEAT, analysis = null, recommendations = emptyList())
+    // ------------------------------------------------------------ spoje
+
+    override fun searchTrains() {
+        val s = _state.value
+        val from = s.from ?: return
+        val to = s.to ?: return
+        prefs.pushRecentRoute(from, to)
+        comfortJob?.cancel()
+        _state.update {
+            it.copy(
+                busy = true, progress = "Hľadám spoje…", error = null,
+                trains = emptyList(), comfort = emptyMap(), recentRoutes = prefs.recentRoutes(),
+            )
+        }
+        go(Step.TRAINS)
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { client.directTrains(from.id, to.id, s.date) } }
+                .onSuccess { trains ->
+                    _state.update { it.copy(busy = false, progress = null, trains = trains) }
+                    if (trains.isNotEmpty()) loadComfort(trains, from.id, to.id, s.date)
                 }
-            Step.PICK_SEAT -> it.copy(step = Step.PICK_TRAIN, coach = null, seat = null)
-            Step.PICK_TRAIN -> it.copy(step = Step.PICK_TRIP, train = null)
-            Step.PICK_TRIP -> it
+                .onFailure { fail(it) { searchTrains() } }
         }
     }
 
-    fun searchTrains() = viewModelScope.launch {
-        val s = _state.value
-        val from = s.from ?: return@launch
-        val to = s.to ?: return@launch
-        _state.update { it.copy(busy = true, error = null, progress = "hladam spoje") }
-        runCatching {
-            withContext(Dispatchers.IO) { client.directTrains(from.id, to.id, s.date) }
-        }.onSuccess { trains ->
-            _state.update {
-                if (trains.isEmpty()) {
-                    it.copy(busy = false, progress = null, error = "V ten den nejde priamy vlak.")
-                } else {
-                    it.copy(
-                        busy = false, progress = null, trains = trains,
-                        step = Step.PICK_TRAIN, comfort = emptyMap(),
-                    )
-                }
-            }
-            if (trains.isNotEmpty()) loadComfort(trains, from.id, to.id, s.date)
-        }.onFailure { fail(it) }
-    }
-
     /**
-     * Dopocita ku kazdemu spoju, kolko pokoja nabizi, aby sa uzivatel mohol
-     * rozhodnut uz pri vybere casu.
-     *
-     * Bezi na pozadi a vysledky prichadzaju po jednom - zoznam spojov je
-     * zobrazeny hned a nezdrzuje sa cakanim. Na jeden spoj staci jedno volanie
-     * obsadenosti, layouty voznov sa medzi spojmi zdielaju z cache klienta.
+     * Ku kazdemu spoju dopocita pohodlie a ceny tried. Zoznam je zobrazeny
+     * hned, vysledky pribudaju po jednom - na spoj staci jedno volanie.
      */
-    private fun loadComfort(trains: List<TrainOption>, fromId: Long, toId: Long, date: String) =
-        viewModelScope.launch {
+    private fun loadComfort(trains: List<TrainOption>, fromId: Long, toId: Long, date: String) {
+        comfortJob = viewModelScope.launch {
             _state.update { it.copy(comfortLoading = true) }
             for (train in trains) {
                 val summary = withContext(Dispatchers.IO) {
@@ -268,326 +245,298 @@ class SeatViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(comfortLoading = false) }
         }
-
-    /**
-     * Rychla faza: obsadenost pre cely usek (1 volanie). Staci na vyber vozna
-     * a miesta, takze uzivatel necaka na prechod vsetkymi zastavkami.
-     */
-    fun selectTrain(train: TrainOption) = viewModelScope.launch {
-        val s = _state.value
-        val from = s.from ?: return@launch
-        val to = s.to ?: return@launch
-        _state.update { it.copy(busy = true, error = null, progress = "nacitavam suparvu", train = train) }
-        runCatching {
-            withContext(Dispatchers.IO) {
-                val loader = JourneyLoader(client, stationNames)
-                // len vychodzia stanica - rychle
-                val quick = loader.load(
-                    routeId = train.routeId,
-                    fromStationId = from.id,
-                    toStationId = to.id,
-                    date = s.date,
-                    departure = train.departure,
-                    pauseMillis = 0,
-                    onProgress = { _, _ -> },
-                    firstStopOnly = true,
-                )
-                quick
-            }
-        }.onSuccess { quick ->
-            journey = quick
-            _state.update {
-                it.copy(
-                    busy = false, progress = null, step = Step.PICK_SEAT,
-                    quickSection = quick.stops.first().section,
-                    routeStatus = quick.status,
-                    fullScanDone = false,
-                    classResult = null,
-                )
-            }
-        }.onFailure { fail(it) }
     }
 
-    fun selectCoach(number: Int) = _state.update { it.copy(coach = number, seat = null) }
+    // ------------------------------------------------------------ vozen a miesto
 
-    /**
-     * Klik na obsadene miesto. Najcastejsie to je vlastne zakupene miesto -
-     * preto sa nezablokuje, ale spyta sa, ci ide o nego, a az potom sa spusti
-     * analyza susedov.
-     */
-    fun askAboutOccupiedSeat(seat: Int) = _state.update { it.copy(pendingOccupiedSeat = seat) }
+    override fun selectTrain(train: TrainOption) {
+        seatJob?.cancel()
+        mapsJob?.cancel()
+        val s = _state.value
+        val from = s.from ?: return
+        val to = s.to ?: return
+        val best = s.comfort[train.routeId]?.best
+        _state.update {
+            it.copy(
+                train = train, quickSection = null, coach = null, coachMaps = emptyMap(),
+                highlightSeat = best?.let { b -> b.coach to b.seat },
+                busy = true, progress = "Načítavam zloženie vlaku…", error = null, classResult = null,
+            )
+        }
+        go(Step.SEATS)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    JourneyLoader(client, stationNames).load(
+                        routeId = train.routeId, fromStationId = from.id, toStationId = to.id,
+                        date = s.date, departure = train.departure, pauseMillis = 0, firstStopOnly = true,
+                    )
+                }
+            }.onSuccess { quick ->
+                journey = quick
+                val section = quick.stops.first().section
+                // otvori sa vozen s najpokojnejsim miestom, inak ten s najviac volnymi
+                val defaultCoach = best?.coach?.takeIf { section.vehicle(it) != null }
+                    ?: section.vehicles.maxByOrNull { v -> v.decks.first().seats.count { it.free } }?.number
+                _state.update {
+                    it.copy(busy = false, progress = null, quickSection = section, routeStatus = quick.status, coach = defaultCoach)
+                }
+                loadCoachMaps(quick, section, defaultCoach)
+            }.onFailure { fail(it) { selectTrain(train) } }
+        }
+    }
 
-    fun dismissOccupiedSeat() = _state.update { it.copy(pendingOccupiedSeat = null) }
+    /** Mapy vsetkych voznov na pozadi - najprv ten, ktory je prave otvoreny. */
+    private fun loadCoachMaps(source: Journey, section: FreeSeatsSection, first: Int?) {
+        mapsJob?.cancel()
+        val order = section.vehicles.map { it.number }.sortedBy { if (it == first) -1 else it }
+        mapsJob = viewModelScope.launch {
+            for (number in order) {
+                if (_state.value.coachMaps.containsKey(number)) continue
+                val map = withContext(Dispatchers.IO) { runCatching { source.coachMap(number) }.getOrNull() }
+                _state.update { it.copy(coachMaps = it.coachMaps + (number to map)) }
+            }
+        }
+    }
 
-    fun confirmOccupiedSeat() {
+    override fun selectCoach(number: Int) = _state.update { it.copy(coach = number, seat = null) }
+
+    override fun askAboutOccupiedSeat(seat: Int) = _state.update { it.copy(pendingOccupiedSeat = seat) }
+
+    override fun dismissOccupiedSeat() = _state.update { it.copy(pendingOccupiedSeat = null) }
+
+    override fun confirmOccupiedSeat() {
         val seat = _state.value.pendingOccupiedSeat ?: return
         _state.update { it.copy(pendingOccupiedSeat = null) }
         selectSeat(seat)
     }
 
-    /**
-     * Pomala faza: prechod vsetkymi zastavkami, aby sa dalo povedat, od ktorej
-     * stanice sa ktore susedne miesto uvolni.
-     */
-    fun selectSeat(seat: Int) = viewModelScope.launch {
-        val s = _state.value
-        val coach = s.coach ?: return@launch
-        val from = s.from ?: return@launch
-        val to = s.to ?: return@launch
-        val train = s.train ?: return@launch
-
-        _state.update {
-            it.copy(seat = seat, step = Step.RESULT, busy = true, progress = "citam vozen", classResult = null)
-        }
-        // stav tlacitka "Sledovat" musi zodpovedat prave zobrazenemu miestu
-        _state.update { it.copy(watching = isCurrentWatched()) }
-
-        // Pozor: analyseSeat si dotahuje SVG layout vozna, takze MUSI bezat na IO -
-        // na main threade by to skoncilo NetworkOnMainThreadException.
-        val quickAnalysis = withContext(Dispatchers.IO) {
-            runCatching { journey?.analyseSeat(coach, seat) }.getOrNull()
-        }
-        _state.update { it.copy(analysis = quickAnalysis, progress = "zistujem zastavky") }
-
-        runCatching {
-            withContext(Dispatchers.IO) {
-                val loader = JourneyLoader(client, stationNames)
-                val full = loader.load(
-                    routeId = train.routeId,
-                    fromStationId = from.id,
-                    toStationId = to.id,
-                    date = s.date,
-                    departure = train.departure,
-                    onProgress = { done, total ->
-                        _state.update { st -> st.copy(progress = "zastavky $done/$total") }
-                    },
-                )
-                val analysis = full.analyseSeat(coach, seat)
-                val seatClass = full.stops.first().section.vehicle(coach)
-                    ?.seatClasses?.firstOrNull()
-                val picks = full.recommend(seatClass, limit = 8)
-                Triple(full, analysis, picks)
-            }
-        }.onSuccess { (full, analysis, picks) ->
-            journey = full
-            _state.update {
-                it.copy(
-                    busy = false, progress = null, analysis = analysis,
-                    recommendations = picks, fullScanDone = true,
-                    routeStatus = full.status,
-                )
-            }
-            analysis?.let { prefs.saveSnapshotIfWatched(it, full, coach, currentTrip()) }
-        }.onFailure { fail(it) }
+    override fun jumpToSeat(coach: Int, seat: Int) {
+        _state.update { it.copy(coach = coach) }
+        selectSeat(seat)
     }
 
-    /** Spoj poskladany z aktualneho vyberu, alebo null ak nie je co sledovat. */
-    private fun currentTrip(): WatchedTrip? {
+    /**
+     * Analyza miesta v dvoch fazach: rychla (kto sedi okolo) hned z nacitaneho
+     * spoja, pomala (kde kto vystupuje) prechodom vsetkymi zastavkami.
+     */
+    override fun selectSeat(seat: Int) {
+        val s = _state.value
+        val coach = s.coach ?: return
+        val from = s.from ?: return
+        val to = s.to ?: return
+        val train = s.train ?: return
+        seatJob?.cancel()
+        _state.update {
+            it.copy(
+                seat = seat, analysis = null, recommendations = emptyList(), fullScanDone = false,
+                scanProgress = null, busy = true, progress = "Čítam vozeň…", error = null,
+            )
+        }
+        go(Step.RESULT)
+        seatJob = viewModelScope.launch {
+            val quick = journey
+            val quickAnalysis = withContext(Dispatchers.IO) {
+                runCatching { quick?.analyseSeat(coach, seat) }.getOrNull()
+            }
+            _state.update { it.copy(analysis = quickAnalysis, progress = "Zisťujem zastávky…") }
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val full = JourneyLoader(client, stationNames).load(
+                        routeId = train.routeId, fromStationId = from.id, toStationId = to.id,
+                        date = s.date, departure = train.departure,
+                        onProgress = { done, total -> _state.update { st -> st.copy(scanProgress = done to total) } },
+                    )
+                    val seatClass = full.stops.first().section.vehicle(coach)?.seatClasses?.firstOrNull()
+                    Triple(full, full.analyseSeat(coach, seat), full.recommend(seatClass, limit = 6))
+                }
+            }.onSuccess { (full, analysis, picks) ->
+                journey = full
+                val section = full.stops.minByOrNull { it.order }!!.section
+                _state.update {
+                    it.copy(
+                        busy = false, progress = null, analysis = analysis ?: quickAnalysis,
+                        recommendations = picks.filterNot { p -> p.coach == coach && p.seat == seat },
+                        fullScanDone = true, routeStatus = full.status,
+                        quickSection = it.quickSection ?: section,
+                    )
+                }
+                // otvorene z notifikacie - mapa vozna este nie je
+                if (!_state.value.coachMaps.containsKey(coach)) loadCoachMaps(full, section, coach)
+            }.onFailure { e ->
+                if (e is CancellationException) return@onFailure
+                if (quickAnalysis != null) {
+                    _state.update { it.copy(busy = false, progress = null) }
+                    snack("Nepodarilo sa zistiť, kde kto vystupuje – ukazujem stav pri odchode.")
+                } else {
+                    fail(e) { selectSeat(seat) }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ sledovanie
+
+    private fun refreshWatchedNow() {
+        val trips = prefs.trips()
+        _state.update { s -> s.copy(watchedTrips = trips, watchStatus = trips.associate { it.id to prefs.status(it.id) }) }
+    }
+
+    fun refreshWatched() = refreshWatchedNow()
+
+    /** Zapnutie sledovania: hned prva kontrola (potvrdenie, ze to bezi) a ziadost o povolenie. */
+    private fun startWatching(trip: WatchedTrip, message: String) {
+        prefs.addTrip(trip)
+        WatchScheduler.ensure(app)
+        WatchScheduler.checkNow(app)
+        refreshWatchedNow()
+        if (!Notifier.notificationsEnabled(app)) {
+            _state.update { it.copy(askNotificationPermission = true) }
+        }
+        snack(message)
+    }
+
+    override fun stopWatching(tripId: String) {
+        prefs.removeTrip(tripId)
+        Notifier.cancelFor(app, tripId)
+        WatchScheduler.ensure(app)
+        refreshWatchedNow()
+        snack("Sledovanie zrušené")
+    }
+
+    private fun currentSeatTrip(): WatchedTrip? {
         val s = _state.value
         return WatchedTrip(
             date = s.date,
             fromId = s.from?.id ?: return null,
             toId = s.to?.id ?: return null,
-            fromName = s.from?.name ?: return null,
-            toName = s.to?.name ?: return null,
+            fromName = s.from.name,
+            toName = s.to.name,
             routeId = s.train?.routeId ?: return null,
-            departure = s.train?.departure ?: return null,
+            departure = s.train.departure,
             coach = s.coach ?: return null,
             seat = s.seat ?: return null,
         )
     }
 
-    /**
-     * Stav na porovnanie v dalsom kole. Drzi zoznam volnych miest vo vozni aj
-     * prazdne oddiely, aby notifikacia vedela povedat KTORE miesto sa uvolnilo
-     * a ci sa neuvolnilo cele kupe.
-     */
-    private fun TripPrefs.saveSnapshotIfWatched(
-        analysis: SeatAnalysis,
-        journey: Journey,
-        coach: Int,
-        trip: WatchedTrip?,
-    ) {
-        if (trip == null || !isWatching(trip.id)) return
-        saveSnapshot(
-            trip.id,
-            SeatSnapshot.of(
-                analysis = analysis,
-                coachFreeSeats = journey.stops.firstOrNull()
-                    ?.section?.vehicle(coach)?.decks?.firstOrNull()
-                    ?.freeSeats?.toSet() ?: emptySet(),
-                emptyBays = journey.emptyBaysInCoach(coach),
-                notices = journey.status?.notices?.toSet() ?: emptySet(),
+    override fun toggleWatching() {
+        val trip = currentSeatTrip() ?: return
+        if (prefs.isWatching(trip.id)) stopWatching(trip.id)
+        else startWatching(trip, "Sledujem miesto ${trip.seat} – o chvíľu príde potvrdenie")
+    }
+
+    override fun toggleClassWatch(train: TrainOption, seatClass: String) {
+        val s = _state.value
+        val from = s.from ?: return
+        val to = s.to ?: return
+        toggleClassWatchTrip(
+            WatchedTrip(
+                date = s.date, fromId = from.id, toId = to.id, fromName = from.name, toName = to.name,
+                routeId = train.routeId, departure = train.departure, coach = 0, seat = 0, seatClass = seatClass,
             ),
         )
     }
 
-    /** Zapne alebo vypne sledovanie prave zobrazeneho miesta. */
-    fun toggleWatching() {
-        val app = getApplication<Application>()
-        val trip = currentTrip() ?: return
-        if (prefs.isWatching(trip.id)) {
-            prefs.removeTrip(trip.id)
-            if (prefs.trips().isEmpty()) WatchWorker.cancel(app)
-        } else {
-            prefs.addTrip(trip)
-            val current = journey
-            _state.value.analysis?.let {
-                if (current != null) prefs.saveSnapshotIfWatched(it, current, trip.coach, trip)
-            }
-            WatchWorker.schedule(app)
-        }
-        _state.update { it.copy(watchedTrips = prefs.trips(), watching = isCurrentWatched()) }
+    override fun toggleClassWatchTrip(trip: WatchedTrip) {
+        if (prefs.isWatching(trip.id)) stopWatching(trip.id)
+        else startWatching(trip, "Strážim ${trip.label} – o chvíľu príde potvrdenie")
     }
 
-    /**
-     * Zapne sledovanie celej triedy v danom spoji - "daj vediet, ked sa uvolni
-     * hocijaky Relax". Netreba na to vybrany vozen ani miesto.
-     */
-    fun toggleClassWatch(train: TrainOption, seatClass: String, onlyComfortable: Boolean) {
-        val s = _state.value
-        val from = s.from ?: return
-        val to = s.to ?: return
-        val app = getApplication<Application>()
-        val trip = WatchedTrip(
-            date = s.date, fromId = from.id, toId = to.id,
-            fromName = from.name, toName = to.name,
-            routeId = train.routeId, departure = train.departure,
-            coach = 0, seat = 0,
-            seatClass = seatClass, onlyComfortable = onlyComfortable,
-        )
-        if (prefs.isWatching(trip.id)) {
-            prefs.removeTrip(trip.id)
-            if (prefs.trips().isEmpty()) WatchWorker.cancel(app)
-        } else {
-            prefs.addTrip(trip)
-            WatchWorker.schedule(app)
-        }
-        _state.update { it.copy(watchedTrips = prefs.trips()) }
-    }
-
-    fun isClassWatched(routeId: String, seatClass: String): Boolean =
-        _state.value.watchedTrips.any { it.routeId == routeId && it.seatClass == seatClass }
-
-    /** Odobranie spoja zo zoznamu sledovanych. */
-    fun stopWatching(tripId: String) {
-        prefs.removeTrip(tripId)
-        if (prefs.trips().isEmpty()) WatchWorker.cancel(getApplication())
-        _state.update { it.copy(watchedTrips = prefs.trips(), watching = isCurrentWatched()) }
-    }
-
-    /** Sledujeme prave zobrazene miesto? */
-    fun isCurrentWatched(): Boolean = currentTrip()?.let { prefs.isWatching(it.id) } ?: false
-
-    /**
-     * Otvori sledovany spoj a miesto - vola sa po kliknuti na notifikaciu.
-     *
-     * Spoj netreba znovu vyhladavat, routeId aj cas su ulozene, takze sa
-     * poskladaju priamo a ide sa hned na analyzu miesta.
-     */
-    fun openWatchedTrip(coach: Int, seat: Int, tripId: String? = null) {
-        val trips = prefs.trips()
-        val trip = trips.firstOrNull { it.id == tripId }
-            ?: trips.firstOrNull { !it.isClassWatch && it.coach == coach && it.seat == seat }
-            ?: trips.lastOrNull()
-            ?: return
-        // Sledovanie triedy nema vozen ani miesto - analyza miesta 0 by skoncila
-        // "Analyza sa nepodarila". Trieda ma vlastny prehlad.
-        if (trip.isClassWatch) {
-            openWatchedClassTrip(trip)
+    /** Otvorenie sledovaneho spoja zo zoznamu alebo z notifikacie. */
+    override fun openWatched(tripId: String) {
+        val trip = prefs.trips().firstOrNull { it.id == tripId } ?: run {
+            snack("Toto sledovanie už skončilo")
             return
         }
-        _state.update {
-            it.copy(
-                date = trip.date,
-                from = StationRef(trip.fromId, trip.fromName.ifBlank { "odkiaľ" }),
-                to = StationRef(trip.toId, trip.toName.ifBlank { "kam" }),
-                train = TrainOption(
-                    routeId = trip.routeId,
-                    departure = trip.departure,
-                    arrival = "",
-                    departureIso = "",
-                    freeSeats = 0,
-                ),
-                coach = trip.coach,
-                trains = emptyList(),
-                quickSection = null,
-                watching = true,
-                error = null,
-            )
-        }
-        journey = null              // stary spoj by dal nespravnu analyzu
-        selectSeat(trip.seat)
-    }
-
-    /**
-     * Prehlad sledovanej triedy: ktore miesta su prave volne, za kolko a ci
-     * spoj nieco hlasi. Z kazdeho miesta sa da skocit na analyzu susedov.
-     */
-    fun openWatchedClassTrip(trip: WatchedTrip) = viewModelScope.launch {
-        val seatClass = trip.seatClass ?: return@launch
-        _state.update {
-            it.copy(
-                busy = true, error = null, progress = "načítavam triedu",
-                date = trip.date,
-                from = StationRef(trip.fromId, trip.fromName.ifBlank { "odkiaľ" }),
-                to = StationRef(trip.toId, trip.toName.ifBlank { "kam" }),
-                train = TrainOption(
-                    routeId = trip.routeId,
-                    departure = trip.departure,
-                    arrival = "",
-                    departureIso = "",
-                    freeSeats = 0,
-                ),
-                coach = null,
-                seat = null,
-                trains = emptyList(),
-            )
-        }
         journey = null
-        runCatching {
-            withContext(Dispatchers.IO) {
-                val quick = JourneyLoader(client, stationNames).load(
-                    routeId = trip.routeId,
-                    fromStationId = trip.fromId,
-                    toStationId = trip.toId,
-                    date = trip.date,
-                    departure = trip.departure,
-                    pauseMillis = 0,
-                    firstStopOnly = true,
-                )
-                Triple(quick, quick.freeSeatsInClass(seatClass), quick.classPrices[seatClass])
-            }
-        }.onSuccess { (quick, free, price) ->
-            journey = quick
-            _state.update {
-                it.copy(
-                    busy = false, progress = null, step = Step.RESULT,
-                    quickSection = quick.stops.first().section,
-                    routeStatus = quick.status,
-                    classResult = ClassWatchView(trip, free, price),
-                    analysis = null, recommendations = emptyList(),
-                    fullScanDone = false,
-                )
-            }
-        }.onFailure { fail(it) }
-    }
-
-    /** Zapne/vypne sledovanie triedy z jej prehladu (uz ma hotovy WatchedTrip). */
-    fun toggleClassWatchTrip(trip: WatchedTrip) {
-        val app = getApplication<Application>()
-        if (prefs.isWatching(trip.id)) {
-            prefs.removeTrip(trip.id)
-            if (prefs.trips().isEmpty()) WatchWorker.cancel(app)
-        } else {
-            prefs.addTrip(trip)
-            WatchWorker.schedule(app)
+        seatJob?.cancel()
+        mapsJob?.cancel()
+        _state.update {
+            it.copy(
+                date = trip.date,
+                from = StationRef(trip.fromId, trip.fromName),
+                to = StationRef(trip.toId, trip.toName),
+                train = TrainOption(trip.routeId, trip.departure, "", "", 0),
+                coach = trip.coach.takeIf { c -> c > 0 },
+                trains = emptyList(), quickSection = null, coachMaps = emptyMap(), highlightSeat = null,
+                classResult = null, analysis = null, error = null,
+                // z notifikacie sa ide vzdy z uvodnej obrazovky
+                step = Step.HOME, backStack = emptyList(),
+            )
         }
-        _state.update { it.copy(watchedTrips = prefs.trips()) }
+        if (trip.isClassWatch) openWatchedClass(trip) else selectSeat(trip.seat)
     }
 
-    fun decksOf(coach: Int): Deck? =
-        _state.value.quickSection?.vehicle(coach)?.decks?.firstOrNull()
+    private fun openWatchedClass(trip: WatchedTrip) {
+        val seatClass = trip.seatClass ?: return
+        _state.update { it.copy(busy = true, progress = "Načítavam triedu…") }
+        go(Step.CLASS)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val quick = JourneyLoader(client, stationNames).load(
+                        routeId = trip.routeId, fromStationId = trip.fromId, toStationId = trip.toId,
+                        date = trip.date, departure = trip.departure, pauseMillis = 0, firstStopOnly = true,
+                    )
+                    Triple(quick, quick.freeSeatsInClass(seatClass), quick.classPrices[seatClass])
+                }
+            }.onSuccess { (quick, free, price) ->
+                journey = quick
+                val section = quick.stops.first().section
+                _state.update {
+                    it.copy(
+                        busy = false, progress = null, quickSection = section, routeStatus = quick.status,
+                        classResult = ClassWatchView(trip, free, price),
+                    )
+                }
+                loadCoachMaps(quick, section, free.firstOrNull()?.coach)
+            }.onFailure { fail(it) { openWatchedClass(trip) } }
+        }
+    }
 
-    fun stopsOfJourney(): List<JourneyStop> = journey?.stops.orEmpty()
+    // ------------------------------------------------------------ triedy
+
+    override fun showClassInfo(key: String) = _state.update { it.copy(classInfoShown = key) }
+
+    override fun dismissClassInfo() = _state.update { it.copy(classInfoShown = null) }
+
+    // ------------------------------------------------------------ notifikacie
+
+    override fun openSettings() {
+        refreshHealth()
+        go(Step.SETTINGS)
+    }
+
+    override fun refreshHealth() = _state.update { it.copy(health = SystemHealth.read(app)) }
+
+    override fun notificationPermissionAsked() = _state.update { it.copy(askNotificationPermission = false) }
+
+    override fun sendTestNotification() {
+        val ok = Notifier.postTest(app)
+        refreshHealth()
+        snack(if (ok) "Skúšobná notifikácia odoslaná" else "Notifikácie sú vypnuté – najprv ich povoľ")
+    }
+
+    override fun checkWatchedNow() {
+        if (prefs.trips().isEmpty()) {
+            snack("Zatiaľ nič nesleduješ")
+            return
+        }
+        if (_state.value.checkingNow) return
+        _state.update { it.copy(checkingNow = true) }
+        viewModelScope.launch {
+            runCatching { WatchChecker.runOnce(app, force = true) }
+            _state.update { it.copy(checkingNow = false) }
+            refreshWatchedNow()
+            refreshHealth()
+            val errors = prefs.trips().mapNotNull { prefs.status(it.id).error }
+            snack(errors.firstOrNull() ?: "Skontrolované – stav je v zozname sledovaných")
+        }
+    }
+
+    private companion object {
+        const val PRAHA = 372825000L
+        const val KOSICE = 1763018007L
+    }
 }

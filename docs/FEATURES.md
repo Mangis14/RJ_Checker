@@ -20,8 +20,8 @@ hľadania.
 8. [Stav spoja: meškanie, výluky a nástupištia](#8-stav-spoja-meškanie-výluky-a-nástupištia)
 9. [Sledovanie miesta na pozadí](#9-sledovanie-miesta-na-pozadí)
 10. [Sledovanie celej triedy a ceny](#10-sledovanie-celej-triedy-a-ceny)
-11. [Notifikácie](#11-notifikácie)
-12. [Hospodárenie s dátami a batériou](#12-hospodárenie-s-dátami-a-batériou)
+11. [Notifikácie a ich diagnostika](#11-notifikácie-a-ich-diagnostika)
+12. [Plánovanie kontrol, dáta a batéria](#12-plánovanie-kontrol-dáta-a-batéria)
 13. [Známe hranice](#13-známe-hranice)
 
 ---
@@ -158,28 +158,38 @@ Kód: `CoachLayout.seatKind`
 
 ## 5. Výber vlastného miesta
 
-Vyberieš vozeň a v mriežke svoje miesto. Zelené = voľné, sivé = obsadené.
+Hore je **zloženie vlaku** — vozne vedľa seba, každý s farebným prúžkom triedy a
+počtom voľných miest. Pod ním **mapa vybraného vozňa**: miesta rozložené tak, ako
+sú vo vozni, s uličkou a medzerou medzi kupé či stolíkmi. Zelené = voľné, sivé =
+obsadené, žlto orámované = najpokojnejšie miesto vlaku. Bodka v rohu označuje
+tiché (modrá) a detské (oranžová) kupé.
 
-Karta vozňa okrem tried ukazuje aj **štandard vozňa** (názov z
-`/consts/vehicleStandards` podľa kľúča, ktorý posiela obsadenosť) a **🍴
-občerstvenie**, keď vozeň podporuje donášku na miesto (`cateringEnabled`).
+Mapa ide zo súradníc v SVG layoute (rovnaké ako topológia v kapitole 6) a
+prevádza ju na mriežku `CoachMap`. Testy nad všetkými odchytenými layoutmi
+strážia, že sa žiadne dve miesta neprekryjú a žiadne miesto z API sa nestratí;
+miesto, ktoré do mriežky nesadne, sa ukáže pod mapou. Keď sa layout prečítať
+nedá vôbec, appka ukáže miesta zoradené podľa čísla.
+
+Pri otvorení sa vyberie vozeň s najpokojnejším miestom (inak ten s najviac
+voľnými), takže netreba klikať naslepo.
+
+Karta vozňa ukazuje triedy (klepnutím ich popis), **štandard vozňa** (názov z
+`/consts/vehicleStandards`) a **občerstvenie na miesto** (`cateringEnabled`).
 
 **Obsadené miesto sa dá vybrať tiež.** Ak už máš lístok, tvoje vlastné miesto je
-z pohľadu API obsadené — sedíš na ňom ty. Bez toho by sa hlavný scenár „sleduj
-susedov môjho miesta" nedal vôbec spustiť. Po klepnutí sa appka spýta, či je to
+z pohľadu API obsadené — sedíš na ňom ty. Po klepnutí sa appka spýta, či je to
 tvoje zakúpené miesto, a potom pokračuje na analýzu.
 
 Načítanie je **dvojfázové**:
 
 | fáza | volania | na čo stačí |
 |---|---|---|
-| rýchla | 1 | zoznam vozňov a miest |
+| rýchla | 1 | zloženie vlaku, mapa a kto sedí okolo |
 | plná | ~30 | od ktorej stanice sa ktoré miesto uvoľní |
 
-Preto sa mriežka miest zobrazí okamžite a plná analýza dobehne na pozadí.
-
-Kód: `SeatViewModel.selectTrain`, `SeatViewModel.selectSeat`,
-`JourneyLoader.load(firstStopOnly)`
+Kód: [`CoachMap.kt`](../core/src/main/kotlin/io/github/mangis14/rjchecker/core/CoachMap.kt),
+[`SeatMap.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/ui/SeatMap.kt),
+`SeatViewModel.selectTrain`, `SeatViewModel.selectSeat`
 
 ---
 
@@ -273,128 +283,152 @@ Sleduje konkrétne miesto a hlási zmeny na susedných miestach.
 - Sledovať sa dá **viac spojov naraz** — cesta tam aj späť, alebo dva kandidátske
   vlaky. Každý má vlastný snapshot, takže sa zmeny hlásia nezávisle.
 - Sledovania na **rovnakom vlaku a úseku** sa načítajú raz a vyhodnotia sa nad
-  tými istými dátami — sledovať miesto aj triedu v jednom vlaku stojí jedno
-  stiahnutie.
-- Na prvej obrazovke je zoznam sledovaných s možnosťou zrušiť.
-- Sledovanie sa **10 h po odchode samo zruší**. Bez toho by ťahalo dáta aj týždne
-  po skončenej ceste.
+  tými istými dátami.
+- Na prvej obrazovke je zoznam sledovaných a pri každom **stav poslednej
+  kontroly**: „Kontrolované pred 4 min · okolo teba voľné 2 z 5", alebo chyba
+  („Bez pripojenia k internetu – skúsim znova"). Hneď vidno, či sledovanie beží.
+- Sledovanie sa dá zrušiť v appke aj **tlačidlom priamo v notifikácii**.
+- Sledovanie sa **10 h po odchode samo zruší**.
 
-Kód: [`WatchWorker.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/WatchWorker.kt),
-[`WatchSchedule.kt`](../core/src/main/kotlin/io/github/mangis14/rjchecker/core/WatchSchedule.kt)
+Čo a kedy ohlásiť rozhoduje `WatchEvaluator` v module `core` — čistá logika bez
+Androidu, otestovaná nad reálnou odpoveďou API. Worker len stiahne dáta a
+zobrazí, čo z neho vypadne.
+
+Kód: [`WatchEvaluator.kt`](../core/src/main/kotlin/io/github/mangis14/rjchecker/core/WatchEvaluator.kt),
+[`WatchChecker.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/watch/WatchChecker.kt)
 
 ---
 
 ## 10. Sledovanie celej triedy a ceny
 
 Namiesto konkrétneho miesta sa dá strážiť **celá trieda v spoji** — „daj vedieť,
-keď sa uvoľní hocijaký Relax". Zapína sa tlačidlom pri triede v zozname spojov,
-netreba na to vyberať vozeň ani miesto.
+keď sa uvoľní hocijaký Relax". Zapína sa zvončekom pri triede v zozname spojov;
+vypredané triedy sú tam zhrnuté do čipov so zvončekom.
 
 Sleduje sa **celý vlak**, nie jeden vozeň, takže snapshot drží dvojice
 vozeň-miesto.
 
+**Uvoľnené miesto sa hlási, keď je miest málo** (do 10 voľných v minulom kole) —
+pri vypredanej alebo takmer plnej triede je každé miesto správa. Pri triede so
+150 voľnými miestami by ďalšie voľné miesto bolo len spamom, preto sa vtedy
+hlási už len cena a výluky.
+
 **Pohodlie sa označuje, nefiltruje.** Či je voľné aj miesto vedľa, sa v texte
-uvedie, ale upozornenie sa kvôli tomu nezadrží. Pri vypredanej triede treba
-vedieť o každom uvoľnenom mieste — filter by práve to prvé zamlčal, lebo vedľa
-neho ešte niekto sedí.
+uvedie, ale upozornenie sa kvôli tomu nezadrží.
 
-**Klepnutie na sledovanú triedu otvorí jej prehľad** (nie analýzu miesta —
-trieda žiadne miesto nemá): zoznam práve voľných miest s poznámkou, či je
-voľné aj miesto vedľa, cena, stav spoja a tlačidlo sledovania. Z každého
-miesta sa dá skočiť na plnú analýzu susedov. Rovnako sa správa klepnutie na
-notifikáciu o triede. Pri vypredanej triede prehľad vysvetlí, že appka stráži
-a ozve sa, keď sa niečo uvoľní.
+**Klepnutie na sledovanú triedu otvorí jej prehľad**: voľné miesta po vozňoch
+(zelené = aj vedľa voľné), cena, stav spoja a tlačidlo stráženia. Z každého
+miesta sa dá skočiť na plnú analýzu susedov.
 
-**Nerezervovateľná trieda sa nehlási.** Keď API pošle `bookable: false`,
-notifikácia „uvoľnil sa Relax", ktorý sa nedá kúpiť, by bola falošný poplach.
-Snapshot sa v takom kole neuloží, takže miesta sa ohlásia, až sa trieda znovu
-otvorí.
+**Nerezervovateľná trieda sa nehlási.** Keď API pošle `bookable: false`, miesta
+sa do snapshotu nezapíšu, takže sa ohlásia, až sa trieda znovu otvorí.
 
-**Sledovanie ceny je súčasť sledovania triedy** — snapshot drží aj poslednú
-cenu, takže tá istá kontrola zadarmo stráži dve ďalšie udalosti:
+**Sledovanie ceny je súčasť sledovania triedy** — tá istá kontrola stráži:
 
-- **cena klesla** — „Relax zlacnel: z 24,90 € na 19,90 €"
-- **objavila sa akciová cena** (`actionPrice`)
+- **pokles ceny** — „Relax zlacnel: z 24,90 € na 19,90 €"
+- **akciovú cenu** (`actionPrice`)
 
-Obe sa hlásia len pri triede, kde je voľno (cena vypredanej triedy nikoho
-nezaujíma), a platí pravidlo prvého kola: prvá zistená cena nie je pokles.
+### Názvy lôžkových tried
 
-Kód: `Journey.freeSeatsInClass`, `Journey.classPrices`, `WatchWorker.checkClass`,
-`SeatWatcher.priceDropped`
+API má pre lôžka duplicitné názvy (`TRAIN_COUCHETTE_BUSINESS` aj `…_BUSINESS_4`
+sú „Lôžko – vlastné kupé"). Appka ich odvodzuje z kľúča: číslo = počet lôžok v
+kupé, `WOMEN` = len pre ženy — napr. „Lôžko · 3 lôžka · ženy", „Vlastné kupé ·
+4 lôžka". Bez toho by v zozname boli dve rovnako nazvané triedy s inou
+obsadenosťou.
+
+Kód: `Journey.freeSeatsInClass`, `WatchEvaluator`, `SeatClassNames`
 
 ---
 
-## 11. Notifikácie
+## 11. Notifikácie a ich diagnostika
 
-Chodia **len pri skutočnej zmene** voči poslednému uloženému stavu. Prvé kolo
-nehlási nič — inak by appka pri každom spustení vypálila notifikáciu o zmene,
-ktorá sa nestala.
+### Čo chodí
 
-Poradie dôležitosti:
+1. **Potvrdenie hneď po zapnutí sledovania** — „Sledujem Relax · 21:45 Praha →
+   Košice. Teraz: 3 voľných · od 24,90 €." Prvá kontrola sa spustí okamžite, takže
+   o pár sekúnd vidíš, že notifikácie fungujú — nie až pri prvej zmene o pár dní.
+2. Potom **len skutočné zmeny** voči poslednému stavu, v poradí dôležitosti:
+   celý uvoľnený oddiel → zmena vedľa teba → ostatné miesta vo vozni (len keď je
+   ich málo).
+3. **Nová výluka** na trase, **pokles ceny** a **akciová cena**.
 
-1. **Celý uvoľnený oddiel** — najsilnejší signál, dá sa presunúť a cestovať sám
-2. **Zmena na susedných miestach** — to, na čo sa človek pýta
-3. **Ostatné miesta vo vozni**
+Meškanie sa pridáva ako kontext do textu („Vlak mešká 12 min."), samo
+notifikáciu nespúšťa.
 
-Okrem miest chodí aj:
+Každá notifikácia uvádza **čísla miest**, má tlačidlo **Prestať sledovať** a
+klepnutie otvorí appku priamo na danom mieste alebo triede.
 
-- **Nová výluka / mimoriadnosť na trase** — hlási sa len text, ktorý v minulom
-  kole nebol; existujúce výluky sa pri zapnutí sledovania nehlásia.
-- **Pokles ceny / akciová cena** pri sledovanej triede (viď kapitolu 10).
-- **Meškanie ako kontext** — keď vlak mešká, notifikácia o miestach to uvedie
-  v texte. Samotná zmena meškania notifikáciu nespúšťa: mení sa pri každej
-  kontrole a 4× za hodinu by to bol spam.
+### Kanály
 
-Každá notifikácia uvádza **čísla miest**, nie len počet — „uvoľnilo sa miesto vo
-vozni 7" nepovie, kam si sadnúť. Dlhý zoznam sa skráti na `12, 31, 45 +3 ďalších`.
+| kanál | dôležitosť | čo |
+|---|---|---|
+| Uvoľnené miesta a výluky | **vysoká** — vyskočí navrchu so zvukom | miesta, výluky |
+| Ceny a potvrdenia | bežná | cena, potvrdenie zapnutia |
+| Kontrola na pozadí | minimálna | len Android 8–11 počas kontroly |
 
-Klepnutie otvorí appku priamo na analýze daného miesta, a to aj keď už beží.
-Každý sledovaný spoj má vlastné ID notifikácie a rôzne druhy správ (miesta,
-cena, výluka) majú vlastné ID tiež, takže si navzájom neprepisujú.
+Pôvodný kanál mal bežnú dôležitosť, takže upozornenie len ticho pribudlo v lište.
+Dôležitosť kanála sa po vytvorení nedá zmeniť, preto majú kanály nové ID a starý
+sa pri štarte zmaže.
 
-Kód: `SeatWatcher`, `WatchWorker.notify`
+### Diagnostika
+
+Zvonček na úvodnej obrazovke otvorí **kontrolný zoznam** — každý dôvod, prečo by
+notifikácia nemusela prísť, s tlačidlom, ktoré ho priamo opraví:
+
+- povolené notifikácie (Android 13+ sa pýta pri prvom zapnutí sledovania),
+- vyskakovacie upozornenia (používateľ mohol kanálu znížiť dôležitosť),
+- **beh na pozadí bez obmedzení** — systémový dialóg výnimky zo šetriča batérie,
+- presné budíky.
+
+Na telefónoch Xiaomi, Huawei/Honor, Samsung, OnePlus, Oppo, Realme a Vivo, ktoré
+aplikácie na pozadí zabíjajú nad rámec Androidu, appka ukáže konkrétny návod.
+Ďalej tu je **skúšobná notifikácia**, **kontrola teraz** a čas poslednej kontroly
+na pozadí. Keď niečo nie je v poriadku a niečo sleduješ, úvodná obrazovka ukáže
+varovanie s tlačidlom Opraviť.
+
+Kód: [`Notifier.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/Notifier.kt),
+[`SystemHealth.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/SystemHealth.kt)
 
 ---
 
-## 12. Hospodárenie s dátami a batériou
+## 12. Plánovanie kontrol, dáta a batéria
 
-Kontrola beží cez WorkManager, prebudenie každých 15 minút (systémové minimum;
-v Doze to Android naťahuje). Appka medzitým **nebeží** — systém ju prebudí,
-kontrola trvá pár sekúnd, proces sa ukončí. Žiadne GPS, žiadne trvalé spojenie.
+Kontrolu spúšťajú **dva nezávislé mechanizmy**, lebo ani jeden sám nestačí:
 
-Nie každé prebudenie znamená sieť:
+- **Budík** (`AlarmManager`, presný a „allow while idle") je hlavný. Prežije
+  uspatie telefónu (Doze) a zazvoní presne vtedy, keď je spoj na rade. Po každej
+  kontrole sa nastaví ďalší; po reštarte telefónu a update appky sa obnoví.
+- **WorkManager** s periódou 15 minút je záloha — keby budík systém zrušil.
 
-| situácia | čo sa stane |
+Predtým bežal len WorkManager, ktorý Android v úspornom režime odkladá aj o
+hodiny — to bol hlavný dôvod, prečo notifikácie neprichádzali.
+
+O tom, či kontrolovať, rozhoduje **čas od poslednej úspešnej kontroly** (nie
+počet prebudení — pri dvoch spúšťačoch by sa rozbil):
+
+| situácia | interval |
 |---|---|
-| viac ako deň pred odchodom | kontrola len každé 4. prebudenie (~1×/h) |
-| viac ako deň pred odchodom, 22:00–07:00 | tiché hodiny — žiadna kontrola |
-| menej ako deň pred odchodom a počas cesty | každé prebudenie (4×/h) |
+| viac ako deň pred odchodom | 30 min |
+| viac ako deň pred odchodom, 22:00–07:00 | tiché hodiny — budík sa posunie na ráno |
+| deň pred odchodom | 15 min, aj v noci |
+| počas cesty | 10 min |
+| po neúspešnej kontrole (bez siete) | najskôr o 5 min |
 | 10 h po odchode | sledovanie sa zruší |
 
-**Tiché hodiny** riešia nočné notifikácie na strane plánovača: vzdialený spoj
-sa v noci vôbec nekontroluje, takže žiadna sieť ani notifikácia o tretej ráno —
-zmena sa ohlási rannou kontrolou. Deň pred odjazdom a počas cesty tiché hodiny
-**neplatia**: nočné vlaky a storná na poslednú chvíľu sú presne to, čo človek
-chce vedieť hneď.
-
-Jedna kontrola stiahne **~135 kB** (`freeSeats` 130 kB + `routeDetail` 5 kB).
-
-Dôležité: **server neposiela gzip** — rovnaká veľkosť s aj bez `Accept-Encoding`,
-takže sa to nedá zmenšiť. Hlavička `X-Occupied` z dokumentácie na tomto nasadení
-veľkosť nemení.
-
-SVG layouty vozňov (~88 kB) sa **ukladajú na disk**. Layout typu vozňa sa nemení,
-takže z opakovaných kontrol vypadne úplne.
+Jedna kontrola stiahne **~135 kB** (`freeSeats` 130 kB + `routeDetail` 5 kB);
+server neposiela gzip. SVG layouty vozňov sa ukladajú na disk.
 
 | | za hodinu |
 |---|---|
-| plánovanie dopredu | ~135 kB |
-| deň pred / počas cesty | ~540 kB |
+| plánovanie dopredu | ~270 kB |
+| deň pred odchodom | ~540 kB |
+| počas cesty | ~810 kB |
 | po ceste | 0 |
 
-Batéria je zanedbateľná — pár sekúnd sieťovej aktivity na prebudenie.
+Batéria je zanedbateľná — pár sekúnd sieťovej aktivity na kontrolu.
 
-Kód: `WatchSchedule`, [`FileLayoutStore.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/FileLayoutStore.kt)
+Kód: [`WatchSchedule.kt`](../core/src/main/kotlin/io/github/mangis14/rjchecker/core/WatchSchedule.kt),
+[`WatchScheduler.kt`](../app/src/main/kotlin/io/github/mangis14/rjchecker/watch/WatchScheduler.kt)
 
 ---
 
@@ -432,6 +466,14 @@ označené `~`. Zastávky, z ktorých sa nedá nastúpiť, sa **nezahadzujú** �
 zastavuje a obsadenosť pre ne platí, takže práve tam je vidno, kde niekto
 vystupuje.
 
+### Push bez servera
+
+Notifikácie sú **lokálne**: telefón si stav kontroluje sám. Skutočný push zo
+servera (FCM) by potreboval server, ktorý 24/7 sleduje RegioJet za teba. Budík +
+výnimka zo šetriča batérie dávajú prakticky rovnakú spoľahlivosť bez servera.
+Ak telefón vypneš alebo appku vynútene zastavíš, kontrola nebeží, kým ju znova
+neotvoríš.
+
 ### Tiché hodiny počas dňa cesty
 
 Deň pred odjazdom a počas cesty notifikácie chodia aj v noci — zámerne (viď
@@ -440,7 +482,7 @@ kapitolu 12). Vypnúť sa to nedá.
 ### Meškanie sa nehlási samostatne
 
 Zmena meškania notifikáciu nespúšťa, meškanie je len kontext v iných správach
-a v karte „Stav spoja". Hlásiť každú zmenu by pri kontrole 4×/h bol spam;
+a v karte „Stav spoja". Hlásiť každú zmenu by pri kontrole každých 10 minút bol spam;
 prahová logika („hlás od 15 minút") by zas vyžadovala parsovať textové pole,
 ktorého formát API negarantuje.
 
